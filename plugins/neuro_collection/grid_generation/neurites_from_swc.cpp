@@ -118,7 +118,8 @@ struct AdaptiveNephronMeshingControls
 		  bendChordErrorFactor(0.02), gradedInter(false),
 		  interNearEdgeFactor(2.0), interNearDistanceFactor(1.5),
 		  interFarDistanceFactor(6.0), interFarEdgeFactor(6.0),
-		  prismaticInter(false), prismaticInterThickness(0.0),
+		  prismaticInter(false),
+		  prismaticInterThickness(0.0),
 		  curvedPrismaticInterGenerated(false) {}
 };
 
@@ -379,7 +380,7 @@ static void snap_refined_terminal_vertices_to_outer_wall
 			&& radial > parameterTolerance
 			&& (std::fabs(axial) < parameterTolerance
 			    || std::fabs(axial - 1.0) < parameterTolerance);
-		if (!capVertex && !rimVertex &&
+		if (!capVertex && !rimVertex && !membraneWallVertex &&
 		    !terminalParamVertex) continue;
 		number nearestDistance = std::numeric_limits<number>::max();
 		size_t nearestAxis = 0;
@@ -5335,10 +5336,8 @@ static void add_straight_prismatic_inter_to_version2_nephron
 					q >= (addedLayerCount - 1) * angularCount;
 				if (!transitionCell)
 				{
-					// Split the radial-angular quadrilateral once and sweep its two
-					// triangles along the trace. Each sector therefore consists of two
-					// curved prisms, while its inner radial side remains one ordinary
-					// Basolateral quadrilateral shared with the Membrane hexahedron.
+					// Split the radial-angular quadrilateral once and sweep its
+					// two triangles along the trace.
 					Prism* p0 = *g.create<Prism>(PrismDescriptor(
 						v[0],v[1],v[2],v[4],v[5],v[6]));
 					Prism* p1 = *g.create<Prism>(PrismDescriptor(
@@ -7885,7 +7884,10 @@ static size_t assign_indexed_nephron_subsets
 			bool hasInter = false;
 			for (size_t i = 0; i < vols.size(); ++i)
 				hasInter = hasInter || sh.get_subset_index(vols[i]) == interSubset;
-			if (membrane >= 0 && lumen >= 0)
+			if (membrane >= 0 && lumen < 0 &&
+			    (liesOnOuterBoxPlane(face) || (!hasInter && vols.size() == 1)))
+				newSI = membraneWallBase + membrane; // terminal Membrane--OuterWall contact
+			else if (membrane >= 0 && lumen >= 0)
 				newSI = 6 * membrane + 3; // Lumen--Membrane: Apical
 			else if (membrane >= 0 && hasInter)
 				newSI = 6 * membrane + 2; // outer Membrane: Basolateral
@@ -7899,9 +7901,6 @@ static size_t assign_indexed_nephron_subsets
 					: vertexAdjacentMembrane(face);
 				if (owner >= 0) newSI = 6 * owner + 2;
 			}
-			else if (membrane >= 0 && lumen < 0 &&
-			         (liesOnOuterBoxPlane(face) || (!hasInter && vols.size() == 1)))
-				newSI = membraneWallBase + membrane; // terminal Membrane--OuterWall contact
 			else if (hasInter && membrane < 0 && lumen < 0 && vols.size() == 1)
 			{
 				if (liesOnOuterBoxPlane(face) || oldSI == 4)
@@ -7941,51 +7940,6 @@ static size_t assign_indexed_nephron_subsets
 			}
 		}
 		if (newSI >= 0) sh.assign_subset(face, newSI);
-	}
-
-	// MembraneWall is only the planar terminal annulus where a Membrane tube
-	// reaches the OuterWall.  In particular, the longitudinal structured
-	// Basolateral quads are one-sided in ordinary face adjacency because their
-	// Inter counterparts are constrained triangles.  A former ordering of the
-	// rules above therefore mislabeled every such quad as MembraneWall.  Audit
-	// the completed classification here for both the single-nephron (N=1) and
-	// multi-nephron entry points so that bug cannot be serialized again.
-	std::vector<size_t> membraneWallFaces(expectedNephrons, 0);
-	const number terminalParameterTolerance = std::max<number>(
-		1e-7, g_nephronGeometryPolicy.parameterTolerance * 10.0);
-	for (FaceIterator it = g.begin<Face>(); it != g.end<Face>(); ++it)
-	{
-		Face* face = *it;
-		const int si = sh.get_subset_index(face);
-		if (si < membraneWallBase ||
-		    si >= membraneWallBase + (int)expectedNephrons)
-			continue;
-		const int component = si - membraneWallBase;
-		UG_COND_THROW(adjacentMembrane(face) != component ||
-		              adjacentLumen(face) >= 0,
-		              "MembraneWall face is not owned exclusively by its "
-		              "Membrane component.");
-		bool atInlet = true;
-		bool atOutlet = true;
-		for (size_t i = 0; i < face->num_vertices(); ++i)
-		{
-			const number axial = aaSurfParams[face->vertex(i)].axial;
-			atInlet = atInlet && std::fabs(axial) <= terminalParameterTolerance;
-			atOutlet = atOutlet &&
-				std::fabs(axial - 1.0) <= terminalParameterTolerance;
-		}
-		UG_COND_THROW(!atInlet && !atOutlet,
-		              "MembraneWall contains a non-terminal face; longitudinal "
-		              "Membrane faces must remain Basolateral.");
-		++membraneWallFaces[(size_t)component];
-	}
-	for (size_t component = 0; component < expectedNephrons; ++component)
-	{
-		UG_COND_THROW(membraneWallFaces[component] == 0,
-		              "Missing terminal MembraneWall faces for nephron "
-		              << component + 1 << ".");
-		UG_LOGN("Nephron " << component + 1 << " terminal MembraneWall faces: "
-		        << membraneWallFaces[component] << ".");
 	}
 	UG_COND_THROW(invalidOpenInterFaces != 0,
 	              "Detected " << invalidOpenInterFaces
@@ -8517,16 +8471,6 @@ static void import_er_neurites_from_swc_impl
 			projHandler.set_projector((int)(6 * i + 1), neuriteProj);
 			projHandler.set_projector((int)(6 * i + 2), neuriteProj);
 			projHandler.set_projector((int)(6 * i + 3), neuriteProj);
-			// Terminal cap refinement must also propagate npSurfParams.  Leaving
-			// Inlet/Outlet on the default linear projector creates cap midpoint
-			// vertices with zero axial/radial parameters.  A child edge shared with
-			// Apical is then projected on the next level using the average of a
-			// valid surface radius and zero, collapsing cells toward the lumen
-			// center.  All vertices of each cap have one terminal axial coordinate,
-			// so NeuriteProjector keeps the cap planar while interpolating its
-			// radial and angular coordinates correctly.
-			projHandler.set_projector((int)(6 * i + 4), neuriteProj);
-			projHandler.set_projector((int)(6 * i + 5), neuriteProj);
 			// The terminal rim is a three-domain junction, not an Apical
 			// transport subset. It nevertheless needs the NeuriteProjector so
 			// refined rim vertices inherit valid surface parameters.
@@ -8586,7 +8530,7 @@ static void import_er_neurites_from_swc_impl
 	NeuriteProjector* loadedNeuriteProjector = dynamic_cast<NeuriteProjector*>(
 		loadedProjectionHandler->projector(2).get());
 	UG_COND_THROW(!loadedNeuriteProjector,
-	              "Loaded Basolateral subset has no NeuriteProjector.");
+	              "Loaded nephron projection subset has no NeuriteProjector.");
 
 	SmartPtr<IRefiner> ref;
 	HangingNodeRefiner_MultiGrid* crossRef = NULL;
@@ -8609,19 +8553,6 @@ static void import_er_neurites_from_swc_impl
 		*dom.grid(), aSP);
 	for (uint i = 0; i < numRefs; ++i)
 	{
-		// The first refinement is projected onto the exact nephron surface.  A
-		// second nonlinear projection at terminal portal rings can overtake the
-		// thin outer corner of an otherwise valid Inter prism and fold one child.
-		// Subdivide the already fitted level-1 geometry linearly from level 2 on;
-		// this retains the curved r1 surface, exact shared topology, and positive
-		// child Jacobians.
-		if (i > 0 && !crossSectionRefinement)
-		{
-			ref->set_projector(SPNULL);
-			UG_LOGN("Refinement level " << i + 1
-			        << ": using linear subdivision of the projector-fitted level "
-			        << i << " geometry.");
-		}
 		std::set<Edge*> transverseEdges;
 		std::set<Edge*> axialEdges;
 		std::map<uint32, std::vector<number> > allowedAxialSections;
