@@ -118,8 +118,7 @@ struct AdaptiveNephronMeshingControls
 		  bendChordErrorFactor(0.02), gradedInter(false),
 		  interNearEdgeFactor(2.0), interNearDistanceFactor(1.5),
 		  interFarDistanceFactor(6.0), interFarEdgeFactor(6.0),
-		  prismaticInter(false),
-		  prismaticInterThickness(0.0),
+		  prismaticInter(false), prismaticInterThickness(0.0),
 		  curvedPrismaticInterGenerated(false) {}
 };
 
@@ -243,7 +242,7 @@ void configure_adaptive_nephron_meshing
 	              || interFarDistanceFactor <= interNearDistanceFactor,
 	              "Inter distance factors require 0 <= near < far.");
 	UG_COND_THROW(prismaticInterThickness < 0.0,
-	              "Prismatic Inter thickness must be non-negative.");
+	              "Structured near-Inter thickness must be non-negative.");
 	g_adaptiveNephronMeshing.curvatureLimitedAnisotropy = curvatureLimitedAnisotropy;
 	g_adaptiveNephronMeshing.minimumBendAnisotropy = minimumBendAnisotropy;
 	g_adaptiveNephronMeshing.bendChordErrorFactor = bendChordErrorFactor;
@@ -262,8 +261,8 @@ void configure_adaptive_nephron_meshing
 	        << ", Inter edge factors=" << interNearEdgeFactor << " -> "
 	        << interFarEdgeFactor << ", distance factors="
 	        << interNearDistanceFactor << " -> " << interFarDistanceFactor
-	        << ", Inter topology=" << (prismaticInter ? "prism" : "tet")
-	        << ", curved prism thickness=" << prismaticInterThickness
+	        << ", Inter topology=" << (prismaticInter ? "prism" : "hex")
+	        << ", structured near-Inter thickness=" << prismaticInterThickness
 	        << ".");
 }
 
@@ -380,7 +379,7 @@ static void snap_refined_terminal_vertices_to_outer_wall
 			&& radial > parameterTolerance
 			&& (std::fabs(axial) < parameterTolerance
 			    || std::fabs(axial - 1.0) < parameterTolerance);
-		if (!capVertex && !rimVertex && !membraneWallVertex &&
+		if (!capVertex && !rimVertex &&
 		    !terminalParamVertex) continue;
 		number nearestDistance = std::numeric_limits<number>::max();
 		size_t nearestAxis = 0;
@@ -5168,7 +5167,11 @@ static void add_straight_prismatic_inter_to_version2_nephron
 			std::fabs(ringCenters[s][0] - ringCenters[0][0]) <= straightTolerance &&
 			std::fabs(ringCenters[s][1] - ringCenters[0][1]) <= straightTolerance;
 
-	if (!straightZ)
+	// The hexahedral option uses the conforming near-field/far-field hybrid for
+	// both curved and straight traces.  Its radial-angular cross-section is
+	// quadrilateral, whereas the legacy full-box straight path is triangular
+	// and can therefore only be swept into prisms.
+	if (!straightZ || !g_adaptiveNephronMeshing.prismaticInter)
 	{
 		g_adaptiveNephronMeshing.curvedPrismaticInterGenerated = true;
 		UG_COND_THROW(boxPadding <= 0.0,
@@ -5180,9 +5183,25 @@ static void add_straight_prismatic_inter_to_version2_nephron
 			: boxPadding;
 		std::vector<Face*> oldOuterFaces(sh.begin<Face>(4), sh.end<Face>(4));
 
-		const std::vector<number> radialFractions =
+		std::vector<number> radialFractions =
 			automatic_inter_radial_fractions(
 				curvedInterThickness, surfaceEdgeScale);
+		if (!g_adaptiveNephronMeshing.prismaticInter
+		    && g_nephronGeometryPolicy.interRadialGrowth
+		       <= std::numeric_limits<number>::epsilon())
+		{
+			// Keep every structured hex slab equally thick.  The final slab is
+			// not a hex: it contains the quad-to-triangle pyramid/tet bridge.
+			// Giving that bridge 2.5 hex widths keeps its inner boundary near the
+			// previously validated graded radius and avoids terminal pyramid collapse
+			// without reintroducing grading among the actual hexahedra.
+			const number transitionWeight = 2.5;
+			const number totalWeight =
+				(number)(radialFractions.size() - 1) + transitionWeight;
+			for (size_t i = 0; i + 1 < radialFractions.size(); ++i)
+				radialFractions[i] = (number)(i + 1) / totalWeight;
+			radialFractions.back() = 1.0;
+		}
 		const size_t addedLayerCount = radialFractions.size();
 		const size_t layerCount = addedLayerCount + 1;
 		const size_t outerLayer = layerCount - 1;
@@ -5336,16 +5355,30 @@ static void add_straight_prismatic_inter_to_version2_nephron
 					q >= (addedLayerCount - 1) * angularCount;
 				if (!transitionCell)
 				{
-					// Split the radial-angular quadrilateral once and sweep its
-					// two triangles along the trace.
-					Prism* p0 = *g.create<Prism>(PrismDescriptor(
-						v[0],v[1],v[2],v[4],v[5],v[6]));
-					Prism* p1 = *g.create<Prism>(PrismDescriptor(
-						v[0],v[2],v[3],v[4],v[6],v[7]));
-					sh.assign_subset(p0, 5); sh.assign_subset(p1, 5);
-					psh.assign_subset(p0, 0); psh.assign_subset(p1, 0);
-					interNearVolumes.push_back(p0);
-					interNearVolumes.push_back(p1);
+					if (g_adaptiveNephronMeshing.prismaticInter)
+					{
+						// Split the radial-angular quadrilateral once and sweep its
+						// two triangles along the trace.
+						Prism* p0 = *g.create<Prism>(PrismDescriptor(
+							v[0],v[1],v[2],v[4],v[5],v[6]));
+						Prism* p1 = *g.create<Prism>(PrismDescriptor(
+							v[0],v[2],v[3],v[4],v[6],v[7]));
+						sh.assign_subset(p0, 5); sh.assign_subset(p1, 5);
+						psh.assign_subset(p0, 0); psh.assign_subset(p1, 0);
+						interNearVolumes.push_back(p0);
+						interNearVolumes.push_back(p1);
+					}
+					else
+					{
+						// Preserve the radial-angular quadrilateral and sweep it as
+						// one conforming hexahedron.  The inner face is exactly the
+						// Basolateral quad shared with the Membrane hexahedron.
+						Hexahedron* hex = *g.create<Hexahedron>(HexahedronDescriptor(
+							v[0],v[1],v[2],v[3],v[4],v[5],v[6],v[7]));
+						sh.assign_subset(hex, 5);
+						psh.assign_subset(hex, 0);
+						interNearVolumes.push_back(hex);
+					}
 					continue;
 				}
 				std::array<Vertex*,8> rec = {{v[0],v[1],v[2],v[3],
@@ -5497,7 +5530,55 @@ static void add_straight_prismatic_inter_to_version2_nephron
 		sh.set_subset_name("Apical", 3);
 		sh.set_subset_name("OuterWall", 4);
 		sh.set_subset_name("Inter", 5);
-		UG_LOGN("Added hybrid conforming Inter: axial stations="
+		if (!g_adaptiveNephronMeshing.prismaticInter)
+		{
+			// Hex refinement must use one coherent parametric map on the complete
+			// structured near-field closure.  Assigning only vertices and volumes
+			// leaves edge midpoints and face centers linear while the volume center
+			// is projected, which folds refined children.  Include every associated
+			// edge and face so all new nodes interpolate the same axial/angular/
+			// radial coordinates.
+			std::set<Vertex*> structuredVertices;
+			for (size_t i = 0; i < interNearVolumes.size(); ++i)
+			{
+				Volume* volume = interNearVolumes[i];
+				if (volume->reference_object_id() != ROID_HEXAHEDRON)
+					continue;
+				psh.assign_subset(volume, 0);
+				Grid::traits<Face>::secure_container faces;
+				g.associated_elements(faces, volume);
+				for (size_t f = 0; f < faces.size(); ++f)
+				{
+					psh.assign_subset(faces[f], 0);
+					Grid::traits<Edge>::secure_container edges;
+					g.associated_elements(edges, faces[f]);
+					for (size_t e = 0; e < edges.size(); ++e)
+						psh.assign_subset(edges[e], 0);
+					for (size_t v = 0; v < faces[f]->num_vertices(); ++v)
+					{
+						psh.assign_subset(faces[f]->vertex(v), 0);
+						structuredVertices.insert(faces[f]->vertex(v));
+					}
+				}
+			}
+			// Transition cells were initially tagged with the near-field projector
+			// for the prism implementation.  In the hex implementation only their
+			// shared inner face belongs to the structured closure; keep their volume
+			// centers and all exclusive vertices linear.
+			for (size_t i = 0; i < interNearVolumes.size(); ++i)
+			{
+				Volume* volume = interNearVolumes[i];
+				if (volume->reference_object_id() == ROID_HEXAHEDRON)
+					continue;
+				psh.assign_subset(volume, 1);
+				for (size_t v = 0; v < volume->num_vertices(); ++v)
+					if (!structuredVertices.count(volume->vertex(v)))
+						psh.assign_subset(volume->vertex(v), 1);
+			}
+		}
+		UG_LOGN("Added hybrid conforming "
+		        << (g_adaptiveNephronMeshing.prismaticInter ? "prismatic" : "hexahedral")
+		        << " Inter: axial stations="
 		        << rings.size() << ", angular vertices=" << angularCount
 		        << ", near-field thickness=" << curvedInterThickness
 		        << ", near-field volumes=" << interNearVolumes.size()
@@ -7884,10 +7965,7 @@ static size_t assign_indexed_nephron_subsets
 			bool hasInter = false;
 			for (size_t i = 0; i < vols.size(); ++i)
 				hasInter = hasInter || sh.get_subset_index(vols[i]) == interSubset;
-			if (membrane >= 0 && lumen < 0 &&
-			    (liesOnOuterBoxPlane(face) || (!hasInter && vols.size() == 1)))
-				newSI = membraneWallBase + membrane; // terminal Membrane--OuterWall contact
-			else if (membrane >= 0 && lumen >= 0)
+			if (membrane >= 0 && lumen >= 0)
 				newSI = 6 * membrane + 3; // Lumen--Membrane: Apical
 			else if (membrane >= 0 && hasInter)
 				newSI = 6 * membrane + 2; // outer Membrane: Basolateral
@@ -7901,6 +7979,9 @@ static size_t assign_indexed_nephron_subsets
 					: vertexAdjacentMembrane(face);
 				if (owner >= 0) newSI = 6 * owner + 2;
 			}
+			else if (membrane >= 0 && lumen < 0 &&
+			         (liesOnOuterBoxPlane(face) || (!hasInter && vols.size() == 1)))
+				newSI = membraneWallBase + membrane; // terminal Membrane--OuterWall contact
 			else if (hasInter && membrane < 0 && lumen < 0 && vols.size() == 1)
 			{
 				if (liesOnOuterBoxPlane(face) || oldSI == 4)
@@ -7940,6 +8021,51 @@ static size_t assign_indexed_nephron_subsets
 			}
 		}
 		if (newSI >= 0) sh.assign_subset(face, newSI);
+	}
+
+	// MembraneWall is only the planar terminal annulus where a Membrane tube
+	// reaches the OuterWall.  In particular, the longitudinal structured
+	// Basolateral quads are one-sided in ordinary face adjacency because their
+	// Inter counterparts are constrained triangles.  A former ordering of the
+	// rules above therefore mislabeled every such quad as MembraneWall.  Audit
+	// the completed classification here for both the single-nephron (N=1) and
+	// multi-nephron entry points so that bug cannot be serialized again.
+	std::vector<size_t> membraneWallFaces(expectedNephrons, 0);
+	const number terminalParameterTolerance = std::max<number>(
+		1e-7, g_nephronGeometryPolicy.parameterTolerance * 10.0);
+	for (FaceIterator it = g.begin<Face>(); it != g.end<Face>(); ++it)
+	{
+		Face* face = *it;
+		const int si = sh.get_subset_index(face);
+		if (si < membraneWallBase ||
+		    si >= membraneWallBase + (int)expectedNephrons)
+			continue;
+		const int component = si - membraneWallBase;
+		UG_COND_THROW(adjacentMembrane(face) != component ||
+		              adjacentLumen(face) >= 0,
+		              "MembraneWall face is not owned exclusively by its "
+		              "Membrane component.");
+		bool atInlet = true;
+		bool atOutlet = true;
+		for (size_t i = 0; i < face->num_vertices(); ++i)
+		{
+			const number axial = aaSurfParams[face->vertex(i)].axial;
+			atInlet = atInlet && std::fabs(axial) <= terminalParameterTolerance;
+			atOutlet = atOutlet &&
+				std::fabs(axial - 1.0) <= terminalParameterTolerance;
+		}
+		UG_COND_THROW(!atInlet && !atOutlet,
+		              "MembraneWall contains a non-terminal face; longitudinal "
+		              "Membrane faces must remain Basolateral.");
+		++membraneWallFaces[(size_t)component];
+	}
+	for (size_t component = 0; component < expectedNephrons; ++component)
+	{
+		UG_COND_THROW(membraneWallFaces[component] == 0,
+		              "Missing terminal MembraneWall faces for nephron "
+		              << component + 1 << ".");
+		UG_LOGN("Nephron " << component + 1 << " terminal MembraneWall faces: "
+		        << membraneWallFaces[component] << ".");
 	}
 	UG_COND_THROW(invalidOpenInterFaces != 0,
 	              "Detected " << invalidOpenInterFaces
@@ -8383,18 +8509,26 @@ static void import_er_neurites_from_swc_impl
 	SubsetHandler psh(g);
 	psh.set_default_subset_index(0);
 
-	// Combined nephron/Inter grids must serialize the projector against defSH.
-	// proMesh reloads defSH reliably, whereas a separate projSH can be lost as
-	// the active projector subset handler during Mesh-based refinement.
-	ProjectionHandler projHandler(fillInter ? &sh : &psh);
+	// Prism meshes project their biological interfaces through defSH.  Hex
+	// meshes project the complete structured tube/near-Inter closure through
+	// projSH subset 0; the far tetrahedral box remains linear in subset 1.
+	const bool projectHexInterLayers =
+		fillInter && !g_adaptiveNephronMeshing.prismaticInter;
+	ProjectionHandler projHandler(projectHexInterLayers ? &psh
+	                                                   : (fillInter ? &sh : &psh));
 	SmartPtr<IGeometry<3> > geom3d = MakeGeometry3d(g, aPosition);
 	projHandler.set_geometry(geom3d);
 
 	SmartPtr<NeuriteProjector> neuriteProj(new NeuriteProjector(geom3d));
 	if (fillInter && indexedNephrons == 0)
 	{
-		projHandler.set_projector(2, neuriteProj); // Basolateral
-		projHandler.set_projector(3, neuriteProj); // Apical
+		if (projectHexInterLayers)
+			projHandler.set_projector(0, neuriteProj); // tube + swept Inter
+		else
+		{
+			projHandler.set_projector(2, neuriteProj); // Basolateral
+			projHandler.set_projector(3, neuriteProj); // Apical
+		}
 	}
 	else if (!fillInter)
 		projHandler.set_projector(0, neuriteProj);
@@ -8426,16 +8560,11 @@ static void import_er_neurites_from_swc_impl
 		                          &terminalMetadata, &aaSurfParams);
 	if (fillInter)
 	{
-		if (g_adaptiveNephronMeshing.prismaticInter)
-			add_straight_prismatic_inter_to_version2_nephron(
-				g, sh, psh, aaPos, aaSurfParams, terminalMetadata, boxPadding);
-		else
-			// Tetrahedralize Inter on an isolated copy so TetGen cannot delete or
-			// move projector-backed tube vertices. Retain the established
-			// constrained Basolateral representation for the selectable tet path;
-			// the experimental pyramid/tetra transition is not refinement-safe.
-			add_isolated_inter_to_version2_nephron(g, sh, psh, aaPos,
-				aaSurfParams, interTetQuality, true, false, 2, true);
+		// Both selectable paths use the same conforming swept near field.
+		// The boolean selects two triangular prisms per cross-section quad or
+		// one hexahedron per quad.  The far field remains tetrahedral.
+		add_straight_prismatic_inter_to_version2_nephron(
+			g, sh, psh, aaPos, aaSurfParams, terminalMetadata, boxPadding);
 	}
 	if (fillInter)
 	{
@@ -8462,7 +8591,9 @@ static void import_er_neurites_from_swc_impl
 		// far-box vertices do not carry neurite coordinates and would collapse onto
 		// the trace. Basolateral and the structured nephron subsets below retain the
 		// exact projector; the conforming exterior layers refine linearly from them.
-		for (size_t i = 0; i < indexedNephrons; ++i)
+		if (projectHexInterLayers)
+			projHandler.set_projector(0, neuriteProj);
+		for (size_t i = 0; i < indexedNephrons && !projectHexInterLayers; ++i)
 		{
 			// Use the same exact neurite map for the internal radial layers as for
 			// Apical and Basolateral. Moving only the two interfaces leaves their
@@ -8471,6 +8602,16 @@ static void import_er_neurites_from_swc_impl
 			projHandler.set_projector((int)(6 * i + 1), neuriteProj);
 			projHandler.set_projector((int)(6 * i + 2), neuriteProj);
 			projHandler.set_projector((int)(6 * i + 3), neuriteProj);
+			// Terminal cap refinement must also propagate npSurfParams.  Leaving
+			// Inlet/Outlet on the default linear projector creates cap midpoint
+			// vertices with zero axial/radial parameters.  A child edge shared with
+			// Apical is then projected on the next level using the average of a
+			// valid surface radius and zero, collapsing cells toward the lumen
+			// center.  All vertices of each cap have one terminal axial coordinate,
+			// so NeuriteProjector keeps the cap planar while interpolating its
+			// radial and angular coordinates correctly.
+			projHandler.set_projector((int)(6 * i + 4), neuriteProj);
+			projHandler.set_projector((int)(6 * i + 5), neuriteProj);
 			// The terminal rim is a three-domain junction, not an Apical
 			// transport subset. It nevertheless needs the NeuriteProjector so
 			// refined rim vertices inherit valid surface parameters.
@@ -8527,8 +8668,9 @@ static void import_er_neurites_from_swc_impl
 		dynamic_cast<ProjectionHandler*>(dom.refinement_projector().get());
 	UG_COND_THROW(!loadedProjectionHandler,
 	              "Loaded nephron domain has no ProjectionHandler.");
+	const int loadedProjectorSubset = projectHexInterLayers ? 0 : 2;
 	NeuriteProjector* loadedNeuriteProjector = dynamic_cast<NeuriteProjector*>(
-		loadedProjectionHandler->projector(2).get());
+		loadedProjectionHandler->projector(loadedProjectorSubset).get());
 	UG_COND_THROW(!loadedNeuriteProjector,
 	              "Loaded nephron projection subset has no NeuriteProjector.");
 
@@ -8553,6 +8695,23 @@ static void import_er_neurites_from_swc_impl
 		*dom.grid(), aSP);
 	for (uint i = 0; i < numRefs; ++i)
 	{
+		// The first refinement is projected onto the exact nephron surface.  A
+		// second nonlinear projection at terminal portal rings can overtake the
+		// thin outer corner of an otherwise valid Inter prism and fold one child.
+		// Subdivide the already fitted level-1 geometry linearly from level 2 on;
+		// this retains the curved r1 surface, exact shared topology, and positive
+		// child Jacobians.
+		if (i > 0 && !crossSectionRefinement
+		    && g_adaptiveNephronMeshing.prismaticInter)
+		{
+			ref->set_projector(SPNULL);
+			UG_LOGN("Refinement level " << i + 1
+			        << ": using linear subdivision of the projector-fitted level "
+			        << i << " geometry.");
+		}
+		else if (i > 0 && !crossSectionRefinement)
+			UG_LOGN("Refinement level " << i + 1
+			        << ": retaining coherent tube/near-Inter hex projection.");
 		std::set<Edge*> transverseEdges;
 		std::set<Edge*> axialEdges;
 		std::map<uint32, std::vector<number> > allowedAxialSections;
