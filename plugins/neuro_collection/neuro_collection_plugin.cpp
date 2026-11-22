@@ -73,6 +73,7 @@
 #include "membrane_transporters/serca.h"
 #include "membrane_transporters/leak.h"
 #include "membrane_transporters/nak_pump.h"
+#include "membrane_transporters/solvent_drag.h"
 #include "membrane_transporters/pmca.h"
 #include "membrane_transporters/ncx.h"
 #include "membrane_transporters/ryr_instat.h"
@@ -399,6 +400,10 @@ static void Domain(Registry& reg, string grp)
 						"", "scale", "Set scale to scale (all) fluxes with.")
 			.add_method("set_flux_scale", static_cast<void (T::*)(SmartPtr<CplUserData<number, dim> >)>(&T::set_flux_scale),
 						"", "scale", "Set scale to scale (all) fluxes with.")
+			.add_method("set_flux_scale_normal_velocity",
+				static_cast<void (T::*)(SmartPtr<CplUserData<MathVector<dim>, dim> >)>
+					(&T::set_flux_scale_normal_velocity), "", "velocity",
+				"Scale flux by the signed unit-normal velocity.")
 #ifdef UG_FOR_LUA
 			.add_method("set_flux_scale", static_cast<void (T::*)(const char*)>(&T::set_flux_scale),
 						"", "scale", "Set scale to scale (all) fluxes with.")
@@ -897,6 +902,19 @@ static void Common(Registry& reg, string grp)
 			.add_method("set_max_flux", &T::set_max_flux, "", "maximum cycle flux", "")
 			.add_method("set_k_na", &T::set_k_na, "", "Na half-saturation concentration", "")
 			.add_method("set_k_k", &T::set_k_k, "", "K half-saturation concentration", "")
+			.set_construct_as_smart_pointer(true);
+	}
+	{
+		typedef SolventDrag T;
+		typedef IMembraneTransporter TBase;
+		std::string name = std::string("SolventDrag");
+		reg.add_class_<T, TBase>(name, grp)
+			.add_constructor<void (*)(const char*)>
+				("Functions as comma-separated string: {source, target}")
+			.add_constructor<void (*)(const std::vector<std::string>&)>
+				("Function vector: {source, target}")
+			.add_method("set_reflection_coefficient",
+				&T::set_reflection_coefficient, "", "sigma", "")
 			.set_construct_as_smart_pointer(true);
 	}
 	{

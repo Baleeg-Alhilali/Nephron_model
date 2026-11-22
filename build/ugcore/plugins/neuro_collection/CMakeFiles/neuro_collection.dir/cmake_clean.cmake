@@ -53,6 +53,8 @@ file(REMOVE_RECURSE
   "CMakeFiles/neuro_collection.dir/membrane_transporters/ryr_linearized.cpp.o.d"
   "CMakeFiles/neuro_collection.dir/membrane_transporters/serca.cpp.o"
   "CMakeFiles/neuro_collection.dir/membrane_transporters/serca.cpp.o.d"
+  "CMakeFiles/neuro_collection.dir/membrane_transporters/solvent_drag.cpp.o"
+  "CMakeFiles/neuro_collection.dir/membrane_transporters/solvent_drag.cpp.o.d"
   "CMakeFiles/neuro_collection.dir/membrane_transporters/vdcc_bg/vdcc_bg.cpp.o"
   "CMakeFiles/neuro_collection.dir/membrane_transporters/vdcc_bg/vdcc_bg.cpp.o.d"
   "CMakeFiles/neuro_collection.dir/membrane_transporters/vdcc_bg/vdcc_bg_userdata.cpp.o"

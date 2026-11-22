@@ -11,11 +11,9 @@ NaKPump::NaKPump(const char* fcts)
 
 number NaKPump::cycle_rate(const std::vector<number>& u) const
 {
-    const number nai3 = u[_NAI_] * u[_NAI_] * u[_NAI_];
-    const number ko2 = u[_KO_] * u[_KO_];
-    const number kna3 = m_kNa * m_kNa * m_kNa;
-    const number kk2 = m_kK * m_kK;
-    return m_maxFlux * nai3 / (kna3 + nai3) * ko2 / (kk2 + ko2);
+    const number naSat = u[_NAI_] / (u[_NAI_] + m_kNa);
+    const number kSat = u[_KO_] / (u[_KO_] + m_kK);
+    return m_maxFlux * naSat * naSat * naSat * kSat * kSat;
 }
 
 void NaKPump::calc_flux(const std::vector<number>& u, GridObject*,
@@ -30,13 +28,14 @@ void NaKPump::calc_flux_deriv(const std::vector<number>& u, GridObject*,
     std::vector<std::vector<std::pair<size_t, number> > >& deriv) const
 {
     const number nai = u[_NAI_], ko = u[_KO_];
-    const number nai2 = nai*nai, nai3 = nai2*nai;
-    const number ko2 = ko*ko;
-    const number kna3 = m_kNa*m_kNa*m_kNa, kk2 = m_kK*m_kK;
-    const number dRateNa = m_maxFlux * 3.0*nai2*kna3 /
-        ((kna3+nai3)*(kna3+nai3)) * ko2/(kk2+ko2);
-    const number dRateK = m_maxFlux * nai3/(kna3+nai3) * 2.0*ko*kk2 /
-        ((kk2+ko2)*(kk2+ko2));
+    const number naDenom = nai + m_kNa;
+    const number kDenom = ko + m_kK;
+    const number naSat = nai / naDenom;
+    const number kSat = ko / kDenom;
+    const number dRateNa = m_maxFlux * 3.0 * naSat * naSat *
+        m_kNa / (naDenom * naDenom) * kSat * kSat;
+    const number dRateK = m_maxFlux * naSat * naSat * naSat * 2.0 * kSat *
+        m_kK / (kDenom * kDenom);
 
     size_t j = 0;
     if (!has_constant_value(_NAI_)) deriv[0][j++] = std::make_pair(local_fct_index(_NAI_), 3.0*dRateNa);
@@ -64,7 +63,7 @@ void NaKPump::check_supplied_functions() const
 
 void NaKPump::print_units() const
 {
-    UG_LOGN("NaKPump: concentrations and K values in mM; max flux in mol/s per pump.");
+    UG_LOGN("NaKPump: concentrations and K values in mM; max flux is the cycle flux density before 3:2 stoichiometric scaling.");
 }
 
 } }

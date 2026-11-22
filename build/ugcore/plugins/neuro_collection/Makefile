@@ -819,6 +819,30 @@ membrane_transporters/serca.cpp.s:
 	cd /Users/alhilaba/UG4_promesh_ogrid/build && $(MAKE) $(MAKESILENT) -f ugcore/plugins/neuro_collection/CMakeFiles/neuro_collection.dir/build.make ugcore/plugins/neuro_collection/CMakeFiles/neuro_collection.dir/membrane_transporters/serca.cpp.s
 .PHONY : membrane_transporters/serca.cpp.s
 
+membrane_transporters/solvent_drag.o: membrane_transporters/solvent_drag.cpp.o
+.PHONY : membrane_transporters/solvent_drag.o
+
+# target to build an object file
+membrane_transporters/solvent_drag.cpp.o:
+	cd /Users/alhilaba/UG4_promesh_ogrid/build && $(MAKE) $(MAKESILENT) -f ugcore/plugins/neuro_collection/CMakeFiles/neuro_collection.dir/build.make ugcore/plugins/neuro_collection/CMakeFiles/neuro_collection.dir/membrane_transporters/solvent_drag.cpp.o
+.PHONY : membrane_transporters/solvent_drag.cpp.o
+
+membrane_transporters/solvent_drag.i: membrane_transporters/solvent_drag.cpp.i
+.PHONY : membrane_transporters/solvent_drag.i
+
+# target to preprocess a source file
+membrane_transporters/solvent_drag.cpp.i:
+	cd /Users/alhilaba/UG4_promesh_ogrid/build && $(MAKE) $(MAKESILENT) -f ugcore/plugins/neuro_collection/CMakeFiles/neuro_collection.dir/build.make ugcore/plugins/neuro_collection/CMakeFiles/neuro_collection.dir/membrane_transporters/solvent_drag.cpp.i
+.PHONY : membrane_transporters/solvent_drag.cpp.i
+
+membrane_transporters/solvent_drag.s: membrane_transporters/solvent_drag.cpp.s
+.PHONY : membrane_transporters/solvent_drag.s
+
+# target to generate assembly for a file
+membrane_transporters/solvent_drag.cpp.s:
+	cd /Users/alhilaba/UG4_promesh_ogrid/build && $(MAKE) $(MAKESILENT) -f ugcore/plugins/neuro_collection/CMakeFiles/neuro_collection.dir/build.make ugcore/plugins/neuro_collection/CMakeFiles/neuro_collection.dir/membrane_transporters/solvent_drag.cpp.s
+.PHONY : membrane_transporters/solvent_drag.cpp.s
+
 membrane_transporters/vdcc_bg/vdcc_bg.o: membrane_transporters/vdcc_bg/vdcc_bg.cpp.o
 .PHONY : membrane_transporters/vdcc_bg/vdcc_bg.o
 
@@ -1344,6 +1368,9 @@ help:
 	@echo "... membrane_transporters/serca.o"
 	@echo "... membrane_transporters/serca.i"
 	@echo "... membrane_transporters/serca.s"
+	@echo "... membrane_transporters/solvent_drag.o"
+	@echo "... membrane_transporters/solvent_drag.i"
+	@echo "... membrane_transporters/solvent_drag.s"
 	@echo "... membrane_transporters/vdcc_bg/vdcc_bg.o"
 	@echo "... membrane_transporters/vdcc_bg/vdcc_bg.i"
 	@echo "... membrane_transporters/vdcc_bg/vdcc_bg.s"

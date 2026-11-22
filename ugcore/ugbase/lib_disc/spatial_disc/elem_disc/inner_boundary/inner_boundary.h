@@ -151,6 +151,12 @@ class FV1InnerBoundaryElemDisc
 	/// Setting a scaling factor for the flux
 		void set_flux_scale(number scale);
 		void set_flux_scale(SmartPtr<CplUserData<number, dim> > scaleFct);
+
+	/// Scale the flux by the outward normal component of a velocity field.
+	/** The supplied normal is normalized internally; the boundary-face measure
+	 *  is still applied exactly once by the FV1 inner-boundary assembly. */
+		void set_flux_scale_normal_velocity(
+			SmartPtr<CplUserData<MathVector<dim>, dim> > velocity);
 #ifdef UG_FOR_LUA
 		void set_flux_scale(const char* luaScaleFctName);
 #endif
@@ -228,6 +234,7 @@ class FV1InnerBoundaryElemDisc
 
 	private:
 		DataImport<number, dim> m_fluxScale;  // data import for scaling of fluxes
+		DataImport<MathVector<dim>, dim> m_fluxScaleNormalVelocity;
 
 	private:
 		void register_all_fv1_funcs();

@@ -42,6 +42,45 @@
 namespace ug
 {
 
+namespace fv1_inner_boundary_detail
+{
+	template <typename TBF, typename TVelocity>
+	auto unit_normal_velocity(const TBF& bf, const TVelocity& velocity, int)
+		-> decltype(bf.normal(), number())
+	{
+		const number area = VecLength(bf.normal());
+		UG_COND_THROW(area <= 0.0,
+			"FV1InnerBoundaryElemDisc: zero boundary-face measure.");
+		return VecDot(velocity, bf.normal()) / area;
+	}
+
+	template <typename TBF>
+	number unit_normal_velocity(const TBF& bf,
+	                            const MathVector<3>& velocity, long)
+	{
+		UG_COND_THROW(bf.num_corners() < 3,
+			"FV1InnerBoundaryElemDisc: at least three manifold boundary-face "
+			"corners are required to construct a 3-D normal.");
+		MathVector<3> edgeOne;
+		MathVector<3> edgeTwo;
+		MathVector<3> normal;
+		VecSubtract(edgeOne, bf.global_corner(1), bf.global_corner(0));
+		VecSubtract(edgeTwo, bf.global_corner(2), bf.global_corner(0));
+		VecCross(normal, edgeOne, edgeTwo);
+		const number areaScale = VecLength(normal);
+		UG_COND_THROW(areaScale <= 0.0,
+			"FV1InnerBoundaryElemDisc: degenerate manifold boundary face.");
+		return VecDot(velocity, normal) / areaScale;
+	}
+
+	template <typename TBF, typename TVelocity>
+	number unit_normal_velocity(const TBF&, const TVelocity&, long)
+	{
+		UG_THROW("FV1InnerBoundaryElemDisc: normal-velocity flux scaling is "
+			"not available for this manifold boundary-face geometry.");
+	}
+}
+
 template <typename TImpl, typename TDomain>
 void FV1InnerBoundaryElemDisc<TImpl, TDomain>::
 set_flux_scale(number scale)
@@ -56,6 +95,15 @@ set_flux_scale(SmartPtr<CplUserData<number, dim> > scaleFct)
 {
 	m_fluxScale.set_data(scaleFct);
 	this->register_import(m_fluxScale);
+}
+
+template <typename TImpl, typename TDomain>
+void FV1InnerBoundaryElemDisc<TImpl, TDomain>::
+set_flux_scale_normal_velocity(
+	SmartPtr<CplUserData<MathVector<dim>, dim> > velocity)
+{
+	m_fluxScaleNormalVelocity.set_data(velocity);
+	this->register_import(m_fluxScaleNormalVelocity);
 }
 
 #ifdef UG_FOR_LUA
@@ -134,6 +182,8 @@ prep_elem_loop(const ReferenceObjectID roid, const int si)
 		const size_t numBFip = geo.num_bf_local_ips();
 
 		m_fluxScale.template set_local_ips<refDim>(vBFip, numBFip, false);
+		m_fluxScaleNormalVelocity.template set_local_ips<refDim>(
+			vBFip, numBFip, false);
 	}
 }
 
@@ -172,6 +222,8 @@ prep_elem(const LocalVector& u, GridObject* elem, const ReferenceObjectID roid, 
 		const size_t numBFip = geo.num_bf_local_ips();
 
 		m_fluxScale.template set_local_ips<refDim>(vBFip, numBFip);
+		m_fluxScaleNormalVelocity.template set_local_ips<refDim>(
+			vBFip, numBFip);
 	}
 
 	//	set global positions
@@ -179,6 +231,7 @@ prep_elem(const LocalVector& u, GridObject* elem, const ReferenceObjectID roid, 
 	const size_t numBFip = geo.num_bf_global_ips();
 
 	m_fluxScale.set_global_ips(vBFip, numBFip);
+	m_fluxScaleNormalVelocity.set_global_ips(vBFip, numBFip);
 
 	// create a local vector with values of the previous solution
 	if (!m_bPrevSolRequired)
@@ -249,6 +302,9 @@ add_jac_A_elem(LocalMatrix& J, const LocalVector& u, GridObject* elem, const Mat
 		number scale = bf.volume();
 		if (m_fluxScale.data_given())
 			scale *= m_fluxScale[i];
+		if (m_fluxScaleNormalVelocity.data_given())
+			scale *= fv1_inner_boundary_detail::unit_normal_velocity(
+				bf, m_fluxScaleNormalVelocity[i], 0);
 
 		for (size_t j=0; j<fdc.fluxDeriv.size(); j++)
 			for (size_t k=0; k<fdc.fluxDeriv[j].size(); k++)
@@ -331,6 +387,9 @@ add_def_A_elem(LocalVector& d, const LocalVector& u, GridObject* elem, const Mat
 		number scale = bf.volume();
 		if (m_fluxScale.data_given())
 			scale *= m_fluxScale[i];
+		if (m_fluxScaleNormalVelocity.data_given())
+			scale *= fv1_inner_boundary_detail::unit_normal_velocity(
+				bf, m_fluxScaleNormalVelocity[i], 0);
 
 		for (size_t j=0; j<fc.flux.size(); j++)
 			fc.flux[j] *= scale;
