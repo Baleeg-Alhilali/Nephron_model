@@ -62,6 +62,8 @@ NavierStokesFV1<TDomain>::NavierStokesFV1(const std::vector<std::string>& vFct,
 template<typename TDomain>
 void NavierStokesFV1<TDomain>::init()
 {
+	m_bVelocityIPExplicit = false;
+
 //	check number of functions
 	if(this->num_fct() != dim+1)
 		UG_THROW("Wrong number of functions: The ElemDisc 'NavierStokes'"
@@ -1113,6 +1115,11 @@ ex_velocity_ip(MathVector<dim> vValue[],
         bool bDeriv,
         std::vector<std::vector<MathVector<dim> > > vvvDeriv[])
 {
+    // The same export also has a generic-IP fallback below.  Apply the
+    // explicit-coupling switch before either branch so no flow derivatives
+    // can leak into a one-way transport Jacobian.
+    bDeriv = bDeriv && !m_bVelocityIPExplicit;
+
     if(bDeriv)
     {
         for(size_t ip = 0; ip < nip; ++ip)

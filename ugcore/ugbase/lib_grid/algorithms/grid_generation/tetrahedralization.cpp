@@ -1,3 +1,4 @@
+#include <cstdlib>
 /*
  * Copyright (c) 2009-2015:  G-CSC, Goethe University Frankfurt
  * Author: Sebastian Reiter
@@ -62,6 +63,34 @@ const char* VerbosityToTetgenParam(int verbosity)
 		return "VVV";
 }
 #endif
+
+// Opt-in: pass double-precision coordinates to TetGen when the environment
+// variable UG_TETGEN_DOUBLE_PRECISION is set to a non-zero value.  The default
+// float cast (see comment below) is kept for backward compatibility; it rounds
+// millimetre coordinates by up to ~3e-8 relative, which is significant for
+// micrometre-scale features.
+static bool TetgenUseDoublePrecision()
+{
+	static const bool use = [] {
+		const char* v = std::getenv("UG_TETGEN_DOUBLE_PRECISION");
+		return v != NULL && v[0] != '\0' && v[0] != '0';
+	}();
+	return use;
+}
+
+// Opt-in minimum dihedral angle (degrees) for TetGen's quality refinement,
+// read from UG_TETGEN_MIN_DIHEDRAL; returns "" when unset.  Appended to the
+// radius-edge bound as "/<angle>" so TetGen also removes slivers.
+static std::string TetgenMinDihedralSuffix()
+{
+	const char* v = std::getenv("UG_TETGEN_MIN_DIHEDRAL");
+	if (v == NULL || v[0] == '\0') return std::string();
+	const double angle = std::atof(v);
+	if (angle <= 0.0) return std::string();
+	std::stringstream ss;
+	ss << "/" << angle;
+	return ss.str();
+}
 
 static bool PerformTetrahedralization(Grid& grid,
 										ISubsetHandler* pSH,
@@ -136,9 +165,18 @@ static bool PerformTetrahedralization(Grid& grid,
 		//	this behaviour yet.
 		//TODO: Think about how the following code could be improved.
 
-			in.pointlist[counter * 3] = (float)v.x();
-			in.pointlist[counter * 3 + 1] = (float)v.y();
-			in.pointlist[counter * 3 + 2] = (float)v.z();
+			if (TetgenUseDoublePrecision())
+			{
+				in.pointlist[counter * 3] = v.x();
+				in.pointlist[counter * 3 + 1] = v.y();
+				in.pointlist[counter * 3 + 2] = v.z();
+			}
+			else
+			{
+				in.pointlist[counter * 3] = (float)v.x();
+				in.pointlist[counter * 3 + 1] = (float)v.y();
+				in.pointlist[counter * 3 + 2] = (float)v.z();
+			}
 		}
 	}
 
@@ -210,7 +248,7 @@ static bool PerformTetrahedralization(Grid& grid,
 		if(grid.num_faces() > 0){
 			ss << "p";
 			if(quality > SMALL)
-				ss << "qq" << quality;
+				ss << "qq" << quality << TetgenMinDihedralSuffix();
 			if(preserveBnds || preserveAll)
 				ss << "Y";
 			if(preserveAll)
@@ -350,9 +388,18 @@ static bool PerformRetetrahedralization(Grid& grid,
 		//	this behaviour yet.
 		//TODO: Think about how the following code could be improved.
 
-			in.pointlist[counter * 3] = (float)v.x();
-			in.pointlist[counter * 3 + 1] = (float)v.y();
-			in.pointlist[counter * 3 + 2] = (float)v.z();
+			if (TetgenUseDoublePrecision())
+			{
+				in.pointlist[counter * 3] = v.x();
+				in.pointlist[counter * 3 + 1] = v.y();
+				in.pointlist[counter * 3 + 2] = v.z();
+			}
+			else
+			{
+				in.pointlist[counter * 3] = (float)v.x();
+				in.pointlist[counter * 3 + 1] = (float)v.y();
+				in.pointlist[counter * 3 + 2] = (float)v.z();
+			}
 			//in.pointlist[counter * 3] = v.x();
 			//in.pointlist[counter * 3 + 1] = v.y();
 			//in.pointlist[counter * 3 + 2] = v.z();
@@ -428,7 +475,7 @@ static bool PerformRetetrahedralization(Grid& grid,
 			ss << "a";
 		ss << "r";
 		if(quality > SMALL)
-			ss << "qq" << quality;
+			ss << "qq" << quality << TetgenMinDihedralSuffix();
 		if(preserveBnds || preserveAll)
 			ss << "Y";
 		if(preserveAll)

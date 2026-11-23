@@ -1,3 +1,4 @@
+#include <cstdlib>
 /*
  * Copyright (c) 2009-2019: G-CSC, Goethe University Frankfurt
  *
@@ -113,16 +114,42 @@ struct AdaptiveNephronMeshingControls
 	bool prismaticInter;
 	number prismaticInterThickness;
 	bool curvedPrismaticInterGenerated;
+	// Radial curved-to-linear fade into the tetrahedral Inter (mesh units).
+	// Zero disables the fade.  The start/end radial parameters are computed by
+	// the hex Inter builder and handed to the NeuriteProjector.
+	number interFadeDistance;
+	number fadeStartRadial;
+	number fadeEndRadial;
 	AdaptiveNephronMeshingControls()
 		: curvatureLimitedAnisotropy(false), minimumBendAnisotropy(1.0),
 		  bendChordErrorFactor(0.02), gradedInter(false),
 		  interNearEdgeFactor(2.0), interNearDistanceFactor(1.5),
 		  interFarDistanceFactor(6.0), interFarEdgeFactor(6.0),
 		  prismaticInter(false), prismaticInterThickness(0.0),
-		  curvedPrismaticInterGenerated(false) {}
+		  curvedPrismaticInterGenerated(false), interFadeDistance(0.0),
+		  fadeStartRadial(-1.0), fadeEndRadial(-1.0) {}
 };
 
+
 static AdaptiveNephronMeshingControls g_adaptiveNephronMeshing;
+
+// NeuriteProjector of the nephron currently being built (set by the importer
+// around the near-Inter construction), so structured exterior vertices can be
+// placed exactly at the projector image of their parameters.
+static NeuriteProjector* g_activeNephronProjector = NULL;
+
+// Vertices that received fade-zone surface parameters in the latest build;
+// used only for the post-build consistency diagnostic.
+static std::vector<Vertex*> g_fadeZoneVertices;
+
+void configure_nephron_inter_fade(number fadeDistance)
+{
+	UG_COND_THROW(fadeDistance < 0.0,
+	              "Inter fade distance must be non-negative.");
+	g_adaptiveNephronMeshing.interFadeDistance = fadeDistance;
+	UG_LOGN("Nephron Inter curved-to-linear fade distance: " << fadeDistance
+	        << (fadeDistance > 0.0 ? "" : " (disabled)") << ".");
+}
 
 struct NephronGeometryPolicy
 {
@@ -5197,7 +5224,9 @@ static void add_straight_prismatic_inter_to_version2_nephron
 			// Giving that bridge 2.5 hex widths keeps its inner boundary near the
 			// previously validated graded radius and avoids terminal pyramid collapse
 			// without reintroducing grading among the actual hexahedra.
-			const number transitionWeight = 2.5;
+			// With outward caps the outermost layer is an ordinary hex layer,
+			// so all structured layers are equally thick.
+			const number transitionWeight = 1.0;
 			const number totalWeight =
 				(number)(radialFractions.size() - 1) + transitionWeight;
 			for (size_t i = 0; i + 1 < radialFractions.size(); ++i)
@@ -5345,6 +5374,13 @@ static void add_straight_prismatic_inter_to_version2_nephron
 		std::vector<Volume*> interNearVolumes;
 		std::set<Face*> transitionOuterFaces;
 		std::vector<std::array<Vertex*,8> > deferredTransitionCells;
+		std::vector<size_t> deferredTransitionStations;
+		// Hex Inter: every structured layer is a hexahedron and each outer
+		// face carries an outward pyramid cap (base corners + apex).
+		std::vector<std::array<Vertex*,5> > deferredCaps;
+		const bool hexCaps = !g_adaptiveNephronMeshing.prismaticInter;
+		// Cap apex height relative to the shortest edge of its base face.
+		const number capHeightFactor = 0.5;
 		auto useACDiagonal = [] (Vertex* a, Vertex* b, Vertex* c, Vertex* d)
 		{
 			std::array<std::uintptr_t,2> ac = {{
@@ -5433,7 +5469,7 @@ static void add_straight_prismatic_inter_to_version2_nephron
 					stationNodes[s+1][quad[2]], stationNodes[s+1][quad[3]]};
 				const bool transitionCell =
 					q >= (addedLayerCount - 1) * angularCount;
-				if (!transitionCell)
+				if (!transitionCell || hexCaps)
 				{
 					if (g_adaptiveNephronMeshing.prismaticInter)
 					{
@@ -5459,11 +5495,82 @@ static void add_straight_prismatic_inter_to_version2_nephron
 						psh.assign_subset(hex, 0);
 						interNearVolumes.push_back(hex);
 					}
+					if (!transitionCell) continue;
+				}
+				if (hexCaps)
+				{
+					// Outward pyramid cap on the outermost hex face.  Thin hex
+					// layers keep a near-unit scaled Jacobian however thin they
+					// are; the former split of the outermost layer into a centre
+					// pyramid and tetrahedra produced flat bridge cells (corner
+					// scaled Jacobian ~1e-4 after one refinement).  The apex lies
+					// on the shell map at half the shortest base edge, so the cap
+					// is well shaped and refines with the same curved map.
+					Vertex* base[4] = {v[1], v[2], v[6], v[5]};
+					number minEdge = std::numeric_limits<number>::max();
+					for (size_t k = 0; k < 4; ++k)
+						minEdge = std::min(minEdge,
+							VecDistance(aaPos[base[k]], aaPos[base[(k+1)%4]]));
+					const number capHeight = capHeightFactor * minEdge;
+					number stationRadius[2] = {0.0, 0.0};
+					for (size_t t = 0; t < 2; ++t)
+					{
+						for (size_t i = 0; i < angularCount; ++i)
+							stationRadius[t] += VecDistance(aaPos[rings[s+t][i]],
+							                                ringCenters[s+t]);
+						stationRadius[t] /= angularCount;
+					}
+					vector3 axisMid;
+					VecScaleAdd(axisMid, 0.5, ringCenters[s], 0.5, ringCenters[s+1]);
+					vector3 dirSum(0.0);
+					number distSum = 0.0, sinSum = 0.0, cosSum = 0.0;
+					number axialSum = 0.0, radialSum = 0.0;
+					for (size_t k = 0; k < 4; ++k)
+					{
+						const vector3& c = ringCenters[k < 2 ? s : s + 1];
+						vector3 d;
+						VecSubtract(d, aaPos[base[k]], c);
+						const number len = VecLength(d);
+						UG_COND_THROW(len <= 0.0, "Zero-radius hex Inter cap corner.");
+						distSum += len;
+						d *= 1.0 / len;
+						dirSum += d;
+						sinSum += std::sin(aaSurfParams[base[k]].angular);
+						cosSum += std::cos(aaSurfParams[base[k]].angular);
+						axialSum += aaSurfParams[base[k]].axial;
+						radialSum += aaSurfParams[base[k]].radial;
+					}
+					const number dirLen = VecLength(dirSum);
+					UG_COND_THROW(dirLen <= 0.0, "Degenerate hex Inter cap directions.");
+					dirSum *= 1.0 / dirLen;
+					RegularVertex* apex = *g.create<RegularVertex>();
+					VecScaleAdd(aaPos[apex], 1.0, axisMid,
+					            0.25 * distSum + capHeight, dirSum);
+					aaSurfParams[apex] = aaSurfParams[base[0]];
+					number angle = std::atan2(sinSum, cosSum);
+					if (angle < 0.0) angle += 2.0 * PI;
+					aaSurfParams[apex].angular = (float)angle;
+					aaSurfParams[apex].axial = (float)(0.25 * axialSum);
+					aaSurfParams[apex].radial = (float)(0.25 * radialSum
+						+ capHeight / (0.5 * (stationRadius[0] + stationRadius[1])));
+					sh.assign_subset(apex, 5);
+					psh.assign_subset(apex, 0);
+					for (size_t k = 0; k < 4; ++k)
+					{
+						Face* tri = *g.create<Triangle>(TriangleDescriptor(
+							apex, base[k], base[(k+1)%4]));
+						sh.assign_subset(tri, 6);
+						psh.assign_subset(tri, 1);
+						transitionOuterFaces.insert(tri);
+					}
+					std::array<Vertex*,5> cap = {{base[0], base[1], base[2], base[3], apex}};
+					deferredCaps.push_back(cap);
 					continue;
 				}
 				std::array<Vertex*,8> rec = {{v[0],v[1],v[2],v[3],
 				                              v[4],v[5],v[6],v[7]}};
 				deferredTransitionCells.push_back(rec);
+				deferredTransitionStations.push_back(s);
 				Face* f0;
 				Face* f1;
 				if (useACDiagonal(v[1],v[5],v[6],v[2]))
@@ -5481,6 +5588,37 @@ static void add_straight_prismatic_inter_to_version2_nephron
 				transitionOuterFaces.insert(f0);
 				transitionOuterFaces.insert(f1);
 			}
+		// Place interior shell-layer vertices and cap apexes exactly at the
+		// projector image of their parameters.  Their geometric construction
+		// (ring centroid + radius along a direction, chord midpoints for caps)
+		// differed from the map by 0.11 um on average and up to 2.5 um; every
+		// refinement node is computed from the map, so that mismatch compounded
+		// into slivers next to the shell.  Terminal-plane vertices keep their
+		// snapped wall positions.
+		if (hexCaps && g_activeNephronProjector)
+		{
+			std::vector<Vertex*> toProject;
+			for (size_t st = 0; st < stationNodes.size(); ++st)
+				for (size_t idx = angularCount; idx < stationNodes[st].size(); ++idx)
+					toProject.push_back(stationNodes[st][idx]);
+			for (size_t c = 0; c < deferredCaps.size(); ++c)
+				toProject.push_back(deferredCaps[c][4]);
+			number maxMove = 0.0;
+			size_t moved = 0;
+			for (size_t k = 0; k < toProject.size(); ++k)
+			{
+				Vertex* v = toProject[k];
+				const float ax = aaSurfParams[v].axial;
+				if (ax < 1e-6f || ax > 1.0f - 1e-6f) continue;
+				const vector3 old = aaPos[v];
+				g_activeNephronProjector->project(v);
+				maxMove = std::max(maxMove, VecDistance(old, aaPos[v]));
+				++moved;
+			}
+			UG_LOGN("Projected " << moved << " interior shell/cap vertices onto the"
+			        << " nephron map (max move " << maxMove << ").");
+		}
+
 		FixOrientation(g, interNearVolumes.begin(), interNearVolumes.end(), aaPos);
 
 		for (size_t s = 0; s + 1 < rings.size(); ++s)
@@ -5582,17 +5720,65 @@ static void add_straight_prismatic_inter_to_version2_nephron
 		// Create the quad-to-triangle transition only after the tetrahedral bulk.
 		// UG4 then reuses TetGen's boundary triangles as ordinary faces instead of
 		// creating coincident constrained counterparts.
+		for (size_t c = 0; c < deferredCaps.size(); ++c)
+		{
+			const std::array<Vertex*,5>& cv = deferredCaps[c];
+			Pyramid* cap = *g.create<Pyramid>(
+				PyramidDescriptor(cv[0], cv[1], cv[2], cv[3], cv[4]));
+			sh.assign_subset(cap, 5);
+			psh.assign_subset(cap, 0);
+			interNearVolumes.push_back(cap);
+		}
+		if (!deferredCaps.empty())
+			UG_LOGN("Hex Inter: " << deferredCaps.size()
+			        << " outward pyramid caps (height factor " << capHeightFactor
+			        << " of the shortest base edge).");
 		for (size_t cell = 0; cell < deferredTransitionCells.size(); ++cell)
 		{
 			const std::array<Vertex*,8>& v = deferredTransitionCells[cell];
+			const size_t st = deferredTransitionStations[cell];
 			RegularVertex* center = *g.create<RegularVertex>();
-			aaPos[center] = vector3(0.0);
-			for (size_t i = 0; i < 8; ++i) aaPos[center] += aaPos[v[i]];
-			aaPos[center] *= 0.125;
-			aaSurfParams[center] = aaSurfParams[v[0]];
-			aaSurfParams[center].radial = 0.0f;
-			for (size_t i = 0; i < 8; ++i)
-				aaSurfParams[center].radial += 0.125f * aaSurfParams[v[i]].radial;
+			// Place the bridge apex on the same axial/angular/radial map as the
+			// structured shell, with parameters that are the true cell averages.
+			// Copying the angle/axial position of corner v[0] and leaving the apex
+			// at the straight centroid made refinement inconsistent: the curved
+			// base face moved outward by its chord sagitta (about 0.7 um for a
+			// 12-sector, 21.5 um ring) past an apex only about 0.6 um away, which
+			// inverted the bridge pyramids at true-scale curvature.
+			{
+				vector3 axisMid;
+				VecScaleAdd(axisMid, 0.5, ringCenters[st], 0.5, ringCenters[st+1]);
+				vector3 dirSum(0.0);
+				number radiusSum = 0.0;
+				number sinSum = 0.0, cosSum = 0.0, axialSum = 0.0, radialSum = 0.0;
+				for (size_t i = 0; i < 8; ++i)
+				{
+					const vector3& c = ringCenters[i < 4 ? st : st + 1];
+					vector3 d;
+					VecSubtract(d, aaPos[v[i]], c);
+					const number len = VecLength(d);
+					UG_COND_THROW(len <= 0.0,
+					              "Zero-radius vertex in hex Inter bridge cell.");
+					radiusSum += len;
+					d *= 1.0 / len;
+					dirSum += d;
+					sinSum += std::sin(aaSurfParams[v[i]].angular);
+					cosSum += std::cos(aaSurfParams[v[i]].angular);
+					axialSum += aaSurfParams[v[i]].axial;
+					radialSum += aaSurfParams[v[i]].radial;
+				}
+				const number dirLen = VecLength(dirSum);
+				UG_COND_THROW(dirLen <= 0.0,
+				              "Degenerate radial directions in hex Inter bridge cell.");
+				dirSum *= 1.0 / dirLen;
+				VecScaleAdd(aaPos[center], 1.0, axisMid, 0.125 * radiusSum, dirSum);
+				aaSurfParams[center] = aaSurfParams[v[0]];
+				number angle = std::atan2(sinSum, cosSum);
+				if (angle < 0.0) angle += 2.0 * PI;
+				aaSurfParams[center].angular = (float)angle;
+				aaSurfParams[center].axial = (float)(0.125 * axialSum);
+				aaSurfParams[center].radial = (float)(0.125 * radialSum);
+			}
 			sh.assign_subset(center, 5);
 			psh.assign_subset(center, 0);
 			Pyramid* pyramid = *g.create<Pyramid>(
@@ -5656,19 +5842,244 @@ static void add_straight_prismatic_inter_to_version2_nephron
 					}
 				}
 			}
-			// Transition cells were initially tagged with the near-field projector
-			// for the prism implementation.  In the hex implementation only their
-			// shared inner face belongs to the structured closure; keep their volume
-			// centers and all exclusive vertices linear.
+			// The pyramid/tetrahedron bridge cells belong to the same curved map
+			// as the structured shell: their apex now carries consistent averaged
+			// parameters and lies on the map, so every refinement node of the
+			// bridge (base face centre, lateral edges, outer triangles) follows the
+			// shell curvature together.  Linear bridge cells next to a curved base
+			// face inverted wherever the bridge was thinner than the base sagitta.
+			// Only the far TetGen tetrahedra remain linear (projSH subset 1).
 			for (size_t i = 0; i < interNearVolumes.size(); ++i)
 			{
 				Volume* volume = interNearVolumes[i];
 				if (volume->reference_object_id() == ROID_HEXAHEDRON)
 					continue;
-				psh.assign_subset(volume, 1);
+				psh.assign_subset(volume, 0);
+				Grid::traits<Face>::secure_container tFaces;
+				g.associated_elements(tFaces, volume);
+				for (size_t f = 0; f < tFaces.size(); ++f)
+					psh.assign_subset(tFaces[f], 0);
+				Grid::traits<Edge>::secure_container tEdges;
+				g.associated_elements(tEdges, volume);
+				for (size_t e = 0; e < tEdges.size(); ++e)
+					psh.assign_subset(tEdges[e], 0);
 				for (size_t v = 0; v < volume->num_vertices(); ++v)
-					if (!structuredVertices.count(volume->vertex(v)))
-						psh.assign_subset(volume->vertex(v), 1);
+					psh.assign_subset(volume->vertex(v), 0);
+			}
+
+			// ---------------------------------------------------------------
+			// Gradual curved-to-linear fade into the tetrahedral Inter.
+			// Inter vertices within the fade band receive surface parameters of
+			// the shell map (station-interpolated inverse map); tetrahedra whose
+			// vertices all lie in the band on one local stretch of the tube are
+			// put on the projector.  The projector blends their refinement nodes
+			// from the curved position (weight 1 at the bridge radius) to the
+			// linear barycentre (weight 0 at the end of the band).
+			g_fadeZoneVertices.clear();
+			g_adaptiveNephronMeshing.fadeStartRadial = -1.0;
+			g_adaptiveNephronMeshing.fadeEndRadial = -1.0;
+			if (g_adaptiveNephronMeshing.interFadeDistance > 0.0 && rings.size() >= 2)
+			{
+				const size_t nSt = rings.size();
+				const size_t outerOffset = outerLayer * angularCount;
+				std::vector<number> stRadius(nSt, 0.0), stAxial(nSt, 0.0);
+				std::vector<vector3> stTangent(nSt);
+				number fadeStart = 0.0, meanRadius = 0.0;
+				number minSpacing = std::numeric_limits<number>::max();
+				for (size_t st = 0; st < nSt; ++st)
+				{
+					for (size_t i = 0; i < angularCount; ++i)
+						stRadius[st] += VecDistance(aaPos[rings[st][i]], ringCenters[st]);
+					stRadius[st] /= angularCount;
+					meanRadius += stRadius[st];
+					stAxial[st] = aaSurfParams[rings[st][0]].axial;
+					fadeStart = std::max<number>(fadeStart,
+						aaSurfParams[stationNodes[st][outerOffset]].radial);
+					const size_t a = st + 1 < nSt ? st : st - 1;
+					VecSubtract(stTangent[st], ringCenters[a+1], ringCenters[a]);
+					const number len = VecLength(stTangent[st]);
+					if (st + 1 < nSt) minSpacing = std::min(minSpacing, len);
+					stTangent[st] *= 1.0 / len;
+				}
+				meanRadius /= nSt;
+				for (size_t c = 0; c < deferredCaps.size(); ++c)
+					fadeStart = std::max<number>(fadeStart,
+						aaSurfParams[deferredCaps[c][4]].radial);
+				const number fadeEnd = fadeStart
+					+ g_adaptiveNephronMeshing.interFadeDistance / meanRadius;
+
+				// Angle parameter of a radial direction at one station, by
+				// interpolation between the two nearest Basolateral ring vertices.
+				auto angleAtStation = [&] (size_t st, const vector3& p) -> number
+				{
+					vector3 d;
+					VecSubtract(d, p, ringCenters[st]);
+					VecScaleAppend(d, -VecProd(d, stTangent[st]), stTangent[st]);
+					VecNormalize(d, d);
+					size_t best = 0;
+					number bestDot = -2.0;
+					std::vector<vector3> u(angularCount);
+					for (size_t i = 0; i < angularCount; ++i)
+					{
+						VecSubtract(u[i], aaPos[rings[st][i]], ringCenters[st]);
+						VecScaleAppend(u[i], -VecProd(u[i], stTangent[st]), stTangent[st]);
+						VecNormalize(u[i], u[i]);
+						const number dt = VecProd(u[i], d);
+						if (dt > bestDot) {bestDot = dt; best = i;}
+					}
+					const size_t prev = (best + angularCount - 1) % angularCount;
+					const size_t next = (best + 1) % angularCount;
+					const size_t other = VecProd(u[prev], d) > VecProd(u[next], d)
+						? prev : next;
+					const number span = std::acos(std::max<number>(-1.0,
+						std::min<number>(1.0, VecProd(u[best], u[other]))));
+					const number part = std::acos(std::max<number>(-1.0,
+						std::min<number>(1.0, VecProd(u[best], d))));
+					const number frac = span > 0.0
+						? std::min<number>(1.0, part / span) : 0.0;
+					const number a0 = aaSurfParams[rings[st][best]].angular;
+					const number a1 = aaSurfParams[rings[st][other]].angular;
+					const number delta = std::atan2(std::sin(a1 - a0), std::cos(a1 - a0));
+					return a0 + frac * delta;
+				};
+				auto stationOfAxial = [&] (number ax) -> number
+				{
+					std::vector<number>::const_iterator it =
+						std::upper_bound(stAxial.begin(), stAxial.end(), ax);
+					if (it == stAxial.begin()) return 0.0;
+					if (it == stAxial.end()) return (number)(nSt - 1);
+					const size_t hi = (size_t)(it - stAxial.begin());
+					const number span = stAxial[hi] - stAxial[hi-1];
+					return (hi - 1) + (span > 0.0 ? (ax - stAxial[hi-1]) / span : 0.0);
+				};
+
+				std::set<Volume*> nearVolumes(interNearVolumes.begin(),
+				                              interNearVolumes.end());
+				std::set<Vertex*> parametrized;
+				for (VertexIterator vit = g.begin<Vertex>(); vit != g.end<Vertex>(); ++vit)
+					if (psh.get_subset_index(*vit) == 0 && aaSurfParams[*vit].radial > 0.0f)
+						parametrized.insert(*vit);
+
+				std::vector<Volume*> bulkTets;
+				for (VolumeIterator it = sh.begin<Volume>(5); it != sh.end<Volume>(5); ++it)
+					if ((*it)->reference_object_id() == ROID_TETRAHEDRON
+					    && !nearVolumes.count(*it))
+						bulkTets.push_back(*it);
+
+				size_t newParams = 0;
+				std::set<Vertex*> tried;
+				for (size_t b = 0; b < bulkTets.size(); ++b)
+					for (size_t k = 0; k < 4; ++k)
+				{
+					Vertex* vrt = bulkTets[b]->vertex(k);
+					if (parametrized.count(vrt) || !tried.insert(vrt).second) continue;
+					if (sh.get_subset_index(vrt) != 5) continue; // OuterWall etc.
+					const vector3& p = aaPos[vrt];
+					size_t bestSt = 0; number bestLam = 0.0;
+					number bestDist = std::numeric_limits<number>::max();
+					for (size_t st = 0; st + 1 < nSt; ++st)
+					{
+						vector3 seg, rel;
+						VecSubtract(seg, ringCenters[st+1], ringCenters[st]);
+						VecSubtract(rel, p, ringCenters[st]);
+						number lam = VecProd(rel, seg) / VecNormSquared(seg);
+						lam = std::max<number>(0.0, std::min<number>(1.0, lam));
+						vector3 axisPt;
+						VecScaleAdd(axisPt, 1.0, ringCenters[st], lam, seg);
+						const number dist = VecDistance(p, axisPt);
+						if (dist < bestDist) {bestDist = dist; bestSt = st; bestLam = lam;}
+					}
+					const number r = (1.0 - bestLam) * stRadius[bestSt]
+						+ bestLam * stRadius[bestSt+1];
+					const number radial = bestDist / r;
+					// Parametrize one band width beyond the fade end (weight 0
+					// there), so every tetrahedron straddling the end of the band
+					// is fully parametrized and reaches zero curvature inside.
+					if (radial < 1.0 || radial > fadeEnd + (fadeEnd - fadeStart)) continue;
+					const number a0 = angleAtStation(bestSt, p);
+					const number a1 = angleAtStation(bestSt + 1, p);
+					number angle = a0 + bestLam
+						* std::atan2(std::sin(a1 - a0), std::cos(a1 - a0));
+					angle = std::fmod(angle, 2.0 * PI);
+					if (angle < 0.0) angle += 2.0 * PI;
+					aaSurfParams[vrt].neuriteID = aaSurfParams[rings[bestSt][0]].neuriteID;
+					aaSurfParams[vrt].axial = (float)((1.0 - bestLam) * stAxial[bestSt]
+						+ bestLam * stAxial[bestSt+1]);
+					aaSurfParams[vrt].angular = (float)angle;
+					aaSurfParams[vrt].radial = (float)radial;
+					psh.assign_subset(vrt, 0);
+					parametrized.insert(vrt);
+					g_fadeZoneVertices.push_back(vrt);
+					++newParams;
+				}
+
+				// Decide per edge/face/volume: an element follows the map only if
+				// all its vertices are parametrized, lie on one local stretch of the
+				// tube (not two neighbouring loops) and do not wrap around the axis.
+				// Deciding per edge (rather than per tetrahedron) avoids curved
+				// edges meeting linear neighbours inside the fade band.
+				auto consistent = [&] (GridObject* obj, size_t nv,
+				                       Vertex* const* vrts) -> int
+				{
+					number minSt = std::numeric_limits<number>::max(), maxSt = -minSt;
+					number diameter = 0.0, radialSum = 0.0;
+					vector2 dirSum(0.0);
+					for (size_t k = 0; k < nv; ++k)
+					{
+						if (!parametrized.count(vrts[k])) return 1;
+						const number stc = stationOfAxial(aaSurfParams[vrts[k]].axial);
+						minSt = std::min(minSt, stc); maxSt = std::max(maxSt, stc);
+						const number phi = aaSurfParams[vrts[k]].angular;
+						const number rr = aaSurfParams[vrts[k]].radial;
+						VecAdd(dirSum, dirSum, vector2(rr * std::cos(phi), rr * std::sin(phi)));
+						radialSum += rr;
+						for (size_t l = k + 1; l < nv; ++l)
+							diameter = std::max(diameter,
+								VecDistance(aaPos[vrts[k]], aaPos[vrts[l]]));
+					}
+					if (maxSt - minSt > 2.0 * diameter / minSpacing + 2.0) return 2;
+					if (VecTwoNorm(dirSum) < 0.75 * radialSum) return 3;
+					return 0;
+				};
+				size_t projectedTets = 0, rejectedSpan = 0, rejectedAngle = 0;
+				size_t projectedEdges = 0, projectedFaces = 0;
+				std::set<Edge*> doneEdges;
+				std::set<Face*> doneFaces;
+				for (size_t b = 0; b < bulkTets.size(); ++b)
+				{
+					Volume* tet = bulkTets[b];
+					Vertex* tv[4] = {tet->vertex(0), tet->vertex(1),
+					                 tet->vertex(2), tet->vertex(3)};
+					const int status = consistent(tet, 4, tv);
+					if (status == 2) {++rejectedSpan; continue;}
+					if (status == 3) {++rejectedAngle; continue;}
+					if (status != 0) continue;
+					// A projected volume needs all its edges and faces projected:
+					// children inherit the volume's projector subset, so a linear
+					// parent edge would leave a parameter-free midpoint inside
+					// projected child elements.
+					psh.assign_subset(tet, 0);
+					++projectedTets;
+					Grid::traits<Edge>::secure_container te;
+					g.associated_elements(te, tet);
+					for (size_t e = 0; e < te.size(); ++e)
+						if (psh.get_subset_index(te[e]) != 0)
+						{psh.assign_subset(te[e], 0); ++projectedEdges;}
+					Grid::traits<Face>::secure_container tf;
+					g.associated_elements(tf, tet);
+					for (size_t f = 0; f < tf.size(); ++f)
+						if (psh.get_subset_index(tf[f]) != 0)
+						{psh.assign_subset(tf[f], 0); ++projectedFaces;}
+				}
+				g_adaptiveNephronMeshing.fadeStartRadial = fadeStart;
+				g_adaptiveNephronMeshing.fadeEndRadial = fadeEnd;
+				UG_LOGN("Inter curved-to-linear fade: radial " << fadeStart
+				        << " -> " << fadeEnd << ", parametrized Inter vertices="
+				        << newParams << ", projected tetrahedra=" << projectedTets
+				        << " of " << bulkTets.size() << ", rejected (two tube stretches)="
+				        << rejectedSpan << ", rejected (angular wrap)="
+				        << rejectedAngle << ", projected edges=" << projectedEdges
+				        << ", projected faces=" << projectedFaces << ".");
 			}
 		}
 		UG_LOGN("Added hybrid conforming "
@@ -6088,6 +6499,14 @@ static void add_isolated_inter_to_version2_nephron
 		return tv;
 	};
 
+	// Feed TetGen a PLC whose point and facet order is independent of the
+	// grid's element creation order.  Several upstream construction steps
+	// iterate pointer-ordered containers, so creation order (and with it the
+	// TetGen result) previously changed from run to run; occasionally it
+	// produced near-coincident vertices that the cleanup rejected.  Sorting the
+	// boundary faces by their exact centroid coordinates makes the coarse
+	// mesh reproducible.
+	std::vector<std::pair<vector3, Face*> > plcFaces;
 	for (FaceIterator fit = g.begin<Face>(); fit != g.end<Face>(); ++fit)
 	{
 		Face* face = *fit;
@@ -6098,11 +6517,60 @@ static void add_isolated_inter_to_version2_nephron
 				== (linkStructuredBasolateral ? 1 : 0)
 			&& (!terminalPorts || si == sourceInnerBoundarySubset);
 		if (!isOuterWall && !isNephronExterior) continue;
-
-		FaceDescriptor fd;
-		fd.set_num_vertices((uint)face->num_vertices());
+		vector3 c(0.0);
 		for (size_t i = 0; i < face->num_vertices(); ++i)
-			fd.set_vertex((uint)i, tempVertex(face->vertex(i)));
+			c += aaPos[face->vertex(i)];
+		c *= 1.0 / face->num_vertices();
+		plcFaces.push_back(std::make_pair(c, face));
+	}
+	std::sort(plcFaces.begin(), plcFaces.end(),
+		[] (const std::pair<vector3, Face*>& a, const std::pair<vector3, Face*>& b)
+		{
+			if (a.first[0] != b.first[0]) return a.first[0] < b.first[0];
+			if (a.first[1] != b.first[1]) return a.first[1] < b.first[1];
+			return a.first[2] < b.first[2];
+		});
+	auto lexLess = [] (const vector3& a, const vector3& b)
+	{
+		if (a[0] != b[0]) return a[0] < b[0];
+		if (a[1] != b[1]) return a[1] < b[1];
+		return a[2] < b[2];
+	};
+	{
+		// Create the temporary PLC points in canonical coordinate order.
+		std::vector<std::pair<vector3, Vertex*> > plcVertices;
+		std::set<Vertex*> seen;
+		for (size_t pf = 0; pf < plcFaces.size(); ++pf)
+			for (size_t i = 0; i < plcFaces[pf].second->num_vertices(); ++i)
+			{
+				Vertex* v = plcFaces[pf].second->vertex(i);
+				if (seen.insert(v).second)
+					plcVertices.push_back(std::make_pair(aaPos[v], v));
+			}
+		std::sort(plcVertices.begin(), plcVertices.end(),
+			[&] (const std::pair<vector3, Vertex*>& a,
+			     const std::pair<vector3, Vertex*>& b)
+			{return lexLess(a.first, b.first);});
+		for (size_t i = 0; i < plcVertices.size(); ++i)
+			tempVertex(plcVertices[i].second);
+	}
+	for (size_t pf = 0; pf < plcFaces.size(); ++pf)
+	{
+		Face* face = plcFaces[pf].second;
+		const int si = sh.get_subset_index(face);
+		const bool isOuterWall = si == 4;
+
+		// Canonical cyclic rotation (orientation preserved): start at the
+		// vertex with the smallest coordinates.
+		const size_t nfv = face->num_vertices();
+		size_t first = 0;
+		for (size_t i = 1; i < nfv; ++i)
+			if (lexLess(aaPos[face->vertex(i)], aaPos[face->vertex(first)]))
+				first = i;
+		FaceDescriptor fd;
+		fd.set_num_vertices((uint)nfv);
+		for (size_t i = 0; i < nfv; ++i)
+			fd.set_vertex((uint)i, tempVertex(face->vertex((first + i) % nfv)));
 		const int boundarySubset = isOuterWall ? 4 : 2;
 		if (face->num_vertices() == 3)
 		{
@@ -8658,8 +9126,227 @@ static void import_er_neurites_from_swc_impl
 		// Both selectable paths use the same conforming swept near field.
 		// The boolean selects two triangular prisms per cross-section quad or
 		// one hexahedron per quad.  The far field remains tetrahedral.
+		g_activeNephronProjector = neuriteProj.get();
 		add_straight_prismatic_inter_to_version2_nephron(
 			g, sh, psh, aaPos, aaSurfParams, terminalMetadata, boxPadding);
+		g_activeNephronProjector = NULL;
+		{
+			// Diagnostic: consistency of every projected vertex outside the
+			// Basolateral surface (shell layers, caps) with the projector image
+			// of its own parameters.  Refinement nodes are computed from the
+			// map, so a coarse-vertex mismatch distorts every refined level.
+			std::set<Vertex*> fadeSet(g_fadeZoneVertices.begin(),
+			                          g_fadeZoneVertices.end());
+			RegularVertex* probe0 = *g.create<RegularVertex>();
+			number maxE = 0.0, sumE = 0.0, maxR = 0.0, maxAx = 0.0, maxTerm = 0.0;
+			size_t n = 0, nTerm = 0;
+			for (VertexIterator vit = g.begin<Vertex>(); vit != g.end<Vertex>(); ++vit)
+			{
+				Vertex* v = *vit;
+				if (v == probe0 || fadeSet.count(v)) continue;
+				if (psh.get_subset_index(v) != 0) continue;
+				if (aaSurfParams[v].radial <= 1.0f + 1e-6f) continue;
+				aaSurfParams[probe0] = aaSurfParams[v];
+				neuriteProj->project(probe0);
+				const number e = VecDistance(aaPos[probe0], aaPos[v]);
+				const float ax = aaSurfParams[v].axial;
+				if (ax < 1e-6f || ax > 1.0f - 1e-6f)
+				{maxTerm = std::max(maxTerm, e); ++nTerm; continue;}
+				if (e > maxE) {maxE = e; maxR = aaSurfParams[v].radial; maxAx = ax;}
+				sumE += e; ++n;
+			}
+			g.erase(probe0);
+			UG_LOGN("Exterior shell/cap parameter consistency: vertices=" << n
+			        << ", mean mismatch=" << (n ? sumE / n : 0.0) << ", max="
+			        << maxE << " at radial " << maxR << ", axial " << maxAx
+			        << "; terminal-plane vertices=" << nTerm << " (max " << maxTerm
+			        << ") (mesh units).");
+		}
+		if (g_adaptiveNephronMeshing.fadeEndRadial
+		    > g_adaptiveNephronMeshing.fadeStartRadial)
+		{
+			neuriteProj->set_radial_fade(g_adaptiveNephronMeshing.fadeStartRadial,
+			                             g_adaptiveNephronMeshing.fadeEndRadial);
+			// Make the fade-zone parameters consistent with the projector: the
+			// station-interpolated inverse map is only a starting guess.  A few
+			// Newton steps on (axial, angular, radial) with finite-difference
+			// Jacobians drive |Phi(params) - x| to round-off, so refinement
+			// nodes in the band are computed from the true map image of their
+			// parent vertices.
+			RegularVertex* probe = *g.create<RegularVertex>();
+			auto image = [&] (const NeuriteProjector::SurfaceParams& sp) -> vector3
+			{
+				aaSurfParams[probe] = sp;
+				neuriteProj->project(probe);
+				return aaPos[probe];
+			};
+			number maxBefore = 0.0, maxAfter = 0.0, sumAfter = 0.0;
+			size_t unconverged = 0;
+			std::vector<Vertex*> inconsistent;
+			// Absolute tolerance: 1e-3 of the smallest tube radius.
+			number minR = std::numeric_limits<number>::max();
+			for (size_t i = 0; i < vRad.size(); ++i)
+				for (size_t j = 0; j < vRad[i].size(); ++j)
+					if (vRad[i][j] > 0.0) minR = std::min(minR, vRad[i][j]);
+			const number fadeConsistencyTolerance = 1e-3 * minR;
+			// Minimum normalized Jacobian determinant of the tube map.
+			const number fadeMapQualityLimit = 0.3;
+			number minMapQuality = std::numeric_limits<number>::max();
+			// Orientation reference: the map's sign at the first Basolateral ring
+			// is the regular orientation (structured vertices are consistent).
+			number firstMapSign = 1.0;
+			if (!g_fadeZoneVertices.empty())
+			{
+				NeuriteProjector::SurfaceParams ref = aaSurfParams[g_fadeZoneVertices[0]];
+				ref.radial = 1.0f;
+				RegularVertex* pr = *g.create<RegularVertex>();
+				auto img = [&] (const NeuriteProjector::SurfaceParams& q) -> vector3
+				{aaSurfParams[pr] = q; neuriteProj->project(pr); return aaPos[pr];};
+				const vector3 b0 = img(ref);
+				NeuriteProjector::SurfaceParams qa = ref; qa.axial += 1e-6f;
+				NeuriteProjector::SurfaceParams qb = ref; qb.angular += 1e-5f;
+				NeuriteProjector::SurfaceParams qc = ref; qc.radial += 1e-5f;
+				vector3 ca, cb, cc, x;
+				VecSubtract(ca, img(qa), b0); VecSubtract(cb, img(qb), b0);
+				VecSubtract(cc, img(qc), b0);
+				VecCross(x, cb, cc);
+				firstMapSign = VecProd(ca, x) >= 0.0 ? 1.0 : -1.0;
+				g.erase(pr);
+			}
+			for (size_t i = 0; i < g_fadeZoneVertices.size(); ++i)
+			{
+				Vertex* vrt = g_fadeZoneVertices[i];
+				const vector3 target = aaPos[vrt];
+				NeuriteProjector::SurfaceParams sp = aaSurfParams[vrt];
+				vector3 res;
+				VecSubtract(res, target, image(sp));
+				maxBefore = std::max(maxBefore, VecLength(res));
+				const number steps[3] = {1e-6, 1e-5, 1e-5};
+				const NeuriteProjector::SurfaceParams start = sp;
+				const number startErr = VecLength(res);
+				number curErr = startErr;
+				for (int it = 0; it < 12 && curErr > 1e-10; ++it)
+				{
+					vector3 col[3];
+					const vector3 base = image(sp);
+					for (int k = 0; k < 3; ++k)
+					{
+						NeuriteProjector::SurfaceParams q = sp;
+						if (k == 0) q.axial += (float)steps[0];
+						else if (k == 1) q.angular += (float)steps[1];
+						else q.radial += (float)steps[2];
+						VecSubtract(col[k], image(q), base);
+						col[k] *= 1.0 / steps[k];
+					}
+					// Solve [col0 col1 col2] d = res by Cramer's rule.
+					vector3 c12, c20, c01;
+					VecCross(c12, col[1], col[2]);
+					VecCross(c20, col[2], col[0]);
+					VecCross(c01, col[0], col[1]);
+					const number det = VecProd(col[0], c12);
+					if (std::fabs(det) < 1e-30) break;
+					const number d[3] = {VecProd(res, c12) / det,
+					                     VecProd(res, c20) / det,
+					                     VecProd(res, c01) / det};
+					// Backtracking: accept only steps that reduce the residual
+					// and keep the vertex outside the Basolateral surface.
+					bool accepted = false;
+					for (number lambda = 1.0; lambda > 1.0 / 64.0; lambda *= 0.5)
+					{
+						NeuriteProjector::SurfaceParams q = sp;
+						q.axial = (float)std::min<number>(1.0,
+							std::max<number>(0.0, sp.axial + lambda * d[0]));
+						number ang = std::fmod(sp.angular + lambda * d[1], 2.0 * PI);
+						if (ang < 0.0) ang += 2.0 * PI;
+						q.angular = (float)ang;
+						q.radial = (float)(sp.radial + lambda * d[2]);
+						if (q.radial < 1.0f) continue;
+						vector3 r2;
+						VecSubtract(r2, target, image(q));
+						if (VecLength(r2) < curErr)
+						{
+							sp = q; res = r2; curErr = VecLength(r2);
+							accepted = true;
+							break;
+						}
+					}
+					if (!accepted) break;
+				}
+				if (!(curErr < startErr)) {sp = start; curErr = startErr;}
+				const number err = curErr;
+				aaSurfParams[vrt] = sp;
+				// Conditioning of the tube map at the final parameters: near the
+				// inner side of a bend, at distances approaching the bend radius,
+				// the axial/angular/radial map folds.  Such vertices leave the
+				// fade.
+				number mapQuality = 0.0;
+				{
+					vector3 col[3];
+					const vector3 base = image(sp);
+					for (int k = 0; k < 3; ++k)
+					{
+						NeuriteProjector::SurfaceParams q = sp;
+						if (k == 0) q.axial += (float)steps[0];
+						else if (k == 1) q.angular += (float)steps[1];
+						else q.radial += (float)steps[2];
+						VecSubtract(col[k], image(q), base);
+					}
+					vector3 c12;
+					VecCross(c12, col[1], col[2]);
+					const number denom = VecLength(col[0]) * VecLength(col[1])
+						* VecLength(col[2]);
+					mapQuality = denom > 0.0 ? VecProd(col[0], c12) / denom : 0.0;
+					minMapQuality = std::min(minMapQuality, std::fabs(mapQuality));
+				}
+				if (err > fadeConsistencyTolerance
+				    || std::fabs(mapQuality) < fadeMapQualityLimit
+				    || mapQuality * firstMapSign < 0.0)
+				{
+					++unconverged;
+					inconsistent.push_back(vrt);
+				}
+				maxAfter = std::max(maxAfter, err);
+				sumAfter += err;
+			}
+			g.erase(probe);
+			// Vertices whose parameters cannot be made consistent leave the
+			// fade: every element containing them refines linearly.  Edges and
+			// faces between two consistent vertices stay projected, so projected
+			// neighbours keep a fully parametrized closure.
+			size_t demotedVolumes = 0;
+			for (size_t i = 0; i < inconsistent.size(); ++i)
+			{
+				Vertex* v = inconsistent[i];
+				psh.assign_subset(v, 1);
+				aaSurfParams[v].radial = 0.0f;
+				aaSurfParams[v].axial = 0.0f;
+				aaSurfParams[v].angular = 0.0f;
+				Grid::traits<Volume>::secure_container vols;
+				g.associated_elements(vols, v);
+				for (size_t k = 0; k < vols.size(); ++k)
+					if (psh.get_subset_index(vols[k]) == 0
+					    && vols[k]->reference_object_id() == ROID_TETRAHEDRON)
+					{psh.assign_subset(vols[k], 1); ++demotedVolumes;}
+				Grid::traits<Edge>::secure_container eds;
+				g.associated_elements(eds, v);
+				for (size_t k = 0; k < eds.size(); ++k) psh.assign_subset(eds[k], 1);
+				Grid::traits<Face>::secure_container fcs;
+				g.associated_elements(fcs, v);
+				for (size_t k = 0; k < fcs.size(); ++k) psh.assign_subset(fcs[k], 1);
+			}
+			UG_LOGN("Inter fade: " << inconsistent.size()
+			        << " vertices (inconsistent above " << fadeConsistencyTolerance
+			        << " or tube-map quality below " << fadeMapQualityLimit
+			        << "; minimum map quality " << minMapQuality << ") left the fade; "
+			        << demotedVolumes << " tetrahedra refine linearly.");
+			UG_LOGN("Inter fade parameter consistency: vertices="
+			        << g_fadeZoneVertices.size() << ", max mismatch before Newton="
+			        << maxBefore << ", after: mean="
+			        << (g_fadeZoneVertices.empty() ? 0.0
+			            : sumAfter / g_fadeZoneVertices.size())
+			        << ", max=" << maxAfter << " (mesh units), above 1e-6 relative="
+			        << unconverged << ".");
+		}
 	}
 	if (fillInter)
 	{
@@ -8920,11 +9607,267 @@ void import_nephron_with_membrane_and_inter_from_swc
 	              "Lumen scale factor must be strictly between 0 and 1.");
 	UG_COND_THROW(oGridVertices < 4,
 	              "The nephron O-grid requires at least four circumferential vertices.");
+	// Micrometre-scale features in millimetre coordinates: pass double-precision
+	// points to TetGen (UG4 casts to float by default).  On true-scale traces the
+	// float cast made the Inter tetrahedralization fail its coincident-vertex
+	// check in 4 of 12 identical runs; double precision passed 12 of 12.  A user
+	// value of UG_TETGEN_DOUBLE_PRECISION (e.g. 0) is respected.
+	setenv("UG_TETGEN_DOUBLE_PRECISION", "1", 0);
 	import_er_neurites_from_swc_impl(fileNameIn, fileNameOut, lumenScaleFactor,
 	                                 anisotropy, numRefs, padding, true,
 	                                 interTetQuality, 1, oGridVertices, true,
 	                                 boxSurfaceRefs, coarseLumenCenterOnly,
 	                                 crossSectionRefinement);
+}
+
+
+// ---------------------------------------------------------------------------
+// Local (hanging-node) refinement check for projector-backed nephron meshes.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+/// Minimum corner scaled Jacobian of a tet/hex/prism/pyramid (pyramid apex
+/// excluded; its four base corners use two base edges and the apex edge).
+number corner_scaled_jacobian(Volume* vol,
+                              Grid::VertexAttachmentAccessor<APosition>& aaPos)
+{
+	static const int tetNb[4][3] = {{1,2,3},{2,0,3},{0,1,3},{1,0,2}};
+	static const int hexNb[8][3] = {{1,3,4},{2,0,5},{3,1,6},{0,2,7},
+	                                {7,5,0},{4,6,1},{5,7,2},{6,4,3}};
+	static const int prismNb[6][3] = {{1,2,3},{2,0,4},{0,1,5},
+	                                  {5,4,0},{3,5,1},{4,3,2}};
+	static const int pyrNb[4][3] = {{1,3,4},{2,0,4},{3,1,4},{0,2,4}};
+	const int (*nb)[3] = NULL;
+	int nCorners = 0;
+	switch (vol->reference_object_id())
+	{
+		case ROID_TETRAHEDRON: nb = tetNb; nCorners = 4; break;
+		case ROID_HEXAHEDRON:  nb = hexNb; nCorners = 8; break;
+		case ROID_PRISM:       nb = prismNb; nCorners = 6; break;
+		case ROID_PYRAMID:     nb = pyrNb; nCorners = 4; break;
+		default: return 1.0;
+	}
+	number minJ = std::numeric_limits<number>::max();
+	for (int c = 0; c < nCorners; ++c)
+	{
+		vector3 e[3];
+		const vector3& p = aaPos[vol->vertex(c)];
+		for (int k = 0; k < 3; ++k)
+			VecSubtract(e[k], aaPos[vol->vertex(nb[c][k])], p);
+		vector3 cr;
+		VecCross(cr, e[0], e[1]);
+		const number denom = VecLength(e[0]) * VecLength(e[1]) * VecLength(e[2]);
+		const number j = denom > 0.0 ? VecProd(cr, e[2]) / denom : -1.0;
+		minJ = std::min(minJ, j);
+	}
+	return minJ;
+}
+
+} // anonymous namespace
+
+
+void check_local_nephron_refinement
+(
+	const std::string& fileName,
+	size_t numRefs,
+	int mode,
+	number cx, number cy, number cz,
+	number radius,
+	size_t bufferLayers
+)
+{
+	UG_COND_THROW(mode < 0 || mode > 3,
+	              "mode: 0 = near nephron, 1 = sphere window, 2 = global, "
+	              "3 = global without projector (linear diagnostic).");
+	Domain3d dom;
+	dom.create_additional_subset_handler("projSH");
+	try {LoadDomain(dom, fileName.c_str());}
+	UG_CATCH_THROW("Failed loading domain from '" << fileName << "'.");
+	MultiGrid& mg = *dom.grid();
+	MGSubsetHandler& sh = *dom.subset_handler();
+	SmartPtr<MGSubsetHandler> psh = dom.additional_subset_handler("projSH");
+	UG_COND_THROW(psh.invalid(), "Domain has no projSH subset handler.");
+	Grid::VertexAttachmentAccessor<APosition> aaPos(mg, aPosition);
+
+	typedef NeuriteProjector::SurfaceParams NPSP;
+	Attachment<NPSP> aSP = GlobalAttachments::attachment<Attachment<NPSP> >("npSurfParams");
+	UG_COND_THROW(!mg.has_vertex_attachment(aSP), "Grid has no npSurfParams.");
+	Grid::VertexAttachmentAccessor<Attachment<NPSP> > aaSP(mg, aSP);
+
+	const ProjectionHandler* ph =
+		dynamic_cast<const ProjectionHandler*>(dom.refinement_projector().get());
+	if (ph)
+	{
+		for (size_t i = 0; i < ph->num_projectors(); ++i)
+		{
+			const NeuriteProjector* np = dynamic_cast<const NeuriteProjector*>(
+				ph->projector(i).get());
+			if (np)
+				UG_LOGN("Projector subset " << i << ": NeuriteProjector, radial fade "
+				        << np->radial_fade_start() << " -> " << np->radial_fade_end());
+		}
+	}
+
+	HangingNodeRefiner_MultiGrid ref(mg, mode == 3
+		? SPRefinementProjector(SPNULL) : dom.refinement_projector());
+	const vector3 center(cx, cy, cz);
+	{
+		// Level-0 quality, so refinement trends can be separated from the
+		// quality of the generated coarse mesh.
+		std::map<int, number> minJ;
+		std::map<int, size_t> below;
+		for (VolumeIterator it = mg.begin<Volume>(); it != mg.end<Volume>(); ++it)
+		{
+			const number j = corner_scaled_jacobian(*it, aaPos);
+			const int roid = (*it)->reference_object_id();
+			if (!minJ.count(roid) || j < minJ[roid]) minJ[roid] = j;
+			if (j < 0.05) ++below[roid];
+		}
+		std::ostringstream os;
+		for (std::map<int, number>::iterator it = minJ.begin(); it != minJ.end(); ++it)
+			os << " roid" << it->first << "=" << it->second << " (" << below[it->first]
+			   << " below 0.05)";
+		UG_LOGN("Level 0 min corner scaled Jacobian:" << os.str());
+	}
+
+	for (size_t lvl = 1; lvl <= numRefs; ++lvl)
+	{
+		ref.clear_marks();
+		std::vector<Volume*> leaves;
+		for (VolumeIterator it = mg.begin<Volume>(); it != mg.end<Volume>(); ++it)
+			if (!mg.has_children(*it)) leaves.push_back(*it);
+
+		std::set<Volume*> marked;
+		for (size_t i = 0; i < leaves.size(); ++i)
+		{
+			Volume* v = leaves[i];
+			bool take = false;
+			if (mode == 2 || mode == 3) take = true;
+			else if (mode == 0) take = psh->get_subset_index(v) == 0;
+			else
+			{
+				vector3 c = CalculateCenter(v, aaPos);
+				take = VecDistance(c, center) <= radius;
+			}
+			if (take) marked.insert(v);
+		}
+		for (size_t layer = 0; layer < bufferLayers; ++layer)
+		{
+			std::set<Vertex*> markedVrts;
+			for (std::set<Volume*>::iterator it = marked.begin(); it != marked.end(); ++it)
+				for (size_t k = 0; k < (*it)->num_vertices(); ++k)
+					markedVrts.insert((*it)->vertex(k));
+			std::vector<Volume*> add;
+			for (size_t i = 0; i < leaves.size(); ++i)
+			{
+				if (marked.count(leaves[i])) continue;
+				for (size_t k = 0; k < leaves[i]->num_vertices(); ++k)
+					if (markedVrts.count(leaves[i]->vertex(k)))
+					{add.push_back(leaves[i]); break;}
+			}
+			marked.insert(add.begin(), add.end());
+		}
+		for (std::set<Volume*>::iterator it = marked.begin(); it != marked.end(); ++it)
+			ref.mark(*it);
+		ref.refine();
+
+		validate_and_repair_orientation_after_projected_refinement(
+			mg, aaPos, sh, (int)lvl, &aaSP);
+
+		// Leaf statistics.
+		size_t leafVolumes = 0, inverted = 0;
+		std::map<int, number> minJByType;
+		std::map<int, Volume*> worstByType;
+		number farTetMinJ = std::numeric_limits<number>::max();
+		for (VolumeIterator it = mg.begin<Volume>(); it != mg.end<Volume>(); ++it)
+		{
+			if (mg.has_children(*it)) continue;
+			++leafVolumes;
+			const number j = corner_scaled_jacobian(*it, aaPos);
+			const int roid = (*it)->reference_object_id();
+			if (!minJByType.count(roid) || j < minJByType[roid])
+			{minJByType[roid] = j; worstByType[roid] = *it;}
+			if (roid == ROID_TETRAHEDRON)
+			{
+				bool far = true;
+				for (size_t k = 0; k < 4; ++k)
+					if (aaSP[(*it)->vertex(k)].radial != 0.0f) {far = false; break;}
+				if (far) farTetMinJ = std::min(farTetMinJ, j);
+			}
+			if (j <= 0.0) ++inverted;
+		}
+		size_t leafVertices = 0, hanging = 0;
+		number maxHangingDev = 0.0, maxHangingRel = 0.0;
+		for (VertexIterator it = mg.begin<Vertex>(); it != mg.end<Vertex>(); ++it)
+		{
+			if (mg.has_children(*it)) continue;
+			++leafVertices;
+			ConstrainedVertex* cv = dynamic_cast<ConstrainedVertex*>(*it);
+			if (!cv) continue;
+			GridObject* co = cv->get_constraining_object();
+			if (!co) continue;
+			++hanging;
+			vector3 ref0(0.0);
+			number size = 0.0;
+			if (Edge* e = dynamic_cast<Edge*>(co))
+			{
+				VecScaleAdd(ref0, 0.5, aaPos[e->vertex(0)], 0.5, aaPos[e->vertex(1)]);
+				size = VecDistance(aaPos[e->vertex(0)], aaPos[e->vertex(1)]);
+			}
+			else if (Face* f = dynamic_cast<Face*>(co))
+			{
+				for (size_t k = 0; k < f->num_vertices(); ++k)
+					ref0 += aaPos[f->vertex(k)];
+				ref0 *= 1.0 / f->num_vertices();
+				for (size_t k = 0; k < f->num_vertices(); ++k)
+					size = std::max(size, VecDistance(aaPos[f->vertex(k)],
+						aaPos[f->vertex((k+1) % f->num_vertices())]));
+			}
+			else continue;
+			const number dev = VecDistance(aaPos[cv], ref0);
+			maxHangingDev = std::max(maxHangingDev, dev);
+			if (size > 0.0) maxHangingRel = std::max(maxHangingRel, dev / size);
+		}
+		std::ostringstream jt;
+		for (std::map<int, number>::iterator it = minJByType.begin(); it != minJByType.end(); ++it)
+		{
+			const char* name = it->first == ROID_TETRAHEDRON ? "tet"
+				: it->first == ROID_HEXAHEDRON ? "hex"
+				: it->first == ROID_PRISM ? "prism"
+				: it->first == ROID_PYRAMID ? "pyramid" : "other";
+			jt << " " << name << "=" << it->second;
+		}
+		UG_LOGN("Local refinement level " << lvl << " (mode " << mode << "): marked "
+		        << marked.size() << " of " << leaves.size() << " leaf volumes; leaf volumes="
+		        << leafVolumes << ", leaf vertices=" << leafVertices
+		        << ", inverted/zero leaf volumes=" << inverted
+		        << ", min corner scaled Jacobian:" << jt.str()
+		        << " (far-field tets without parameters: " << farTetMinJ << ")"
+		        << "; hanging vertices=" << hanging
+		        << ", max hanging offset=" << maxHangingDev
+		        << " (" << maxHangingRel << " of constraining size).");
+		for (std::map<int, Volume*>::iterator it = worstByType.begin(); it != worstByType.end(); ++it)
+		{
+			Volume* w = it->second;
+			vector3 c = CalculateCenter(w, aaPos);
+			number rmin = 1e30, rmax = -1e30, amin = 1e30, amax = -1e30;
+			for (size_t k = 0; k < w->num_vertices(); ++k)
+			{
+				rmin = std::min<number>(rmin, aaSP[w->vertex(k)].radial);
+				rmax = std::max<number>(rmax, aaSP[w->vertex(k)].radial);
+				amin = std::min<number>(amin, aaSP[w->vertex(k)].axial);
+				amax = std::max<number>(amax, aaSP[w->vertex(k)].axial);
+			}
+			UG_LOGN("  worst roid " << it->first << ": J=" << minJByType[it->first]
+			        << " subset=" << sh.get_subset_name(sh.get_subset_index(w))
+			        << " projSH=" << psh->get_subset_index(w) << " center=" << c
+			        << " radial=[" << rmin << "," << rmax << "] axial=[" << amin
+			        << "," << amax << "]");
+		}
+		UG_COND_THROW(inverted != 0, "Local refinement level " << lvl
+		              << " produced " << inverted << " inverted leaf volumes.");
+	}
 }
 
 

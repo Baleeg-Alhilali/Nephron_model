@@ -182,6 +182,10 @@ class NavierStokesFV1
 	/// returns scvf source
 		DataImport<MathVector<dim>, dim> sourceSCVF(){ return m_imSourceSCVF;}
 
+	/// Treat velocity_ip() as an explicit one-way transport coefficient.
+		void set_velocity_ip_explicit(bool explicitCoupling)
+			{m_bVelocityIPExplicit = explicitCoupling;}
+
 	///	sets the stabilization used to compute the stabilized velocities
 		void set_stabilization(SmartPtr<INavierStokesFV1Stabilization<dim> > spStab)
 			{m_spStab = spStab;}
@@ -231,6 +235,9 @@ class NavierStokesFV1
     using base_type::m_exVelocity_ip;
     using base_type::m_exPressure;
     using base_type::m_exPressureGrad;
+
+	/// Suppress export derivatives for one-way flow-to-transport coupling.
+		bool m_bVelocityIPExplicit;
 
 
 	public:

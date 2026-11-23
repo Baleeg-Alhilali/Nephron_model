@@ -179,6 +179,8 @@ static void Domain(Registry& reg, string grp)
 			.add_method("set_upwind",  static_cast<void (T::*)(SmartPtr<INavierStokesUpwind<dim> >)>(&T::set_upwind))
 			.add_method("set_upwind",  static_cast<void (T::*)(const std::string&)>(&T::set_upwind))
 			.add_method("set_pac_upwind", &T::set_pac_upwind, "", "Set pac upwind")
+			.add_method("set_velocity_ip_explicit", &T::set_velocity_ip_explicit,
+			            "Use velocity_ip as a one-way coefficient", "Explicit")
 			.set_construct_as_smart_pointer(true);
 		reg.add_class_to_group(name, "NavierStokesFV1", tag);
 	}

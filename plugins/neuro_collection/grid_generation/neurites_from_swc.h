@@ -71,6 +71,18 @@ void configure_adaptive_nephron_meshing
 	number prismaticInterThickness
 );
 
+/** Load a projector-backed coarse nephron UGX and refine it locally with
+ *  hanging nodes: mode 0 refines projSH subset 0 (tube, shell, bridge and
+ *  fade band) plus bufferLayers vertex-neighbour layers, mode 1 refines a
+ *  sphere (cx,cy,cz,radius), mode 2 refines globally.  Reports leaf quality,
+ *  inverted cells and hanging-vertex offsets per level; throws on inversion. */
+void check_local_nephron_refinement(const std::string& fileName, size_t numRefs,
+	int mode, number cx, number cy, number cz, number radius, size_t bufferLayers);
+
+/** Width (mesh units) of the smooth curved-to-linear fade into the
+ *  tetrahedral Inter around a hex near-Inter shell; 0 disables it. */
+void configure_nephron_inter_fade(number fadeDistance);
+
 /** Configure dimensionless tolerances and automatically scaled radial grading. */
 void configure_nephron_geometry_policy
 (

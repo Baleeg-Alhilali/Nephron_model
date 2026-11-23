@@ -115,7 +115,9 @@
 #include "util/neurite_axial_refinement_marker.h"
 #include "util/solution_impexp_util.h"
 #include "lib_disc/function_spaces/grid_function.h"
+#include "lib_disc/function_spaces/grid_function_user_data_explicit.h"
 #include "lib_disc/spatial_disc/elem_disc/inner_boundary/inner_boundary_impl.h"
+#include "lib_grid/grid/grid_util.h"
 
 #include "test/neurite_math_util.h"
 
@@ -125,6 +127,128 @@ using namespace ug::bridge;
 
 namespace ug{
 namespace neuro_collection{
+
+template <typename TDomain, typename TAlgebra>
+void ProjectP1PressureGradientToDarcyVelocity(
+	SmartPtr<GridFunction<TDomain, TAlgebra> > source,
+	const char* sourceComponent,
+	SmartPtr<GridFunction<TDomain, TAlgebra> > target,
+	const char* targetX,
+	const char* targetY,
+	const char* targetZ,
+	number darcyFactor)
+{
+	static const int dim = TDomain::dim;
+	UG_COND_THROW(dim != 3,
+		"ProjectP1PressureGradientToDarcyVelocity is implemented for 3-D only.");
+	typedef GridFunction<TDomain, TAlgebra> grid_function_type;
+	const size_t sourceFct = source->fct_id_by_name(sourceComponent);
+	const size_t targetFct[3] = {
+		target->fct_id_by_name(targetX),
+		target->fct_id_by_name(targetY),
+		target->fct_id_by_name(targetZ)};
+	SmartPtr<DoFDistribution> targetDD = target->dd();
+	Grid& grid = *target->domain()->grid();
+	typename TDomain::subset_handler_type& sh =
+		*source->domain()->subset_handler();
+	ExplicitGridFunctionGradient<grid_function_type> gradient(
+		source, sourceComponent);
+
+	std::vector<DoFIndex> sourceIndices;
+	std::vector<DoFIndex> targetIndices;
+	std::vector<Volume*> adjacentVolumes;
+	for (size_t si = 0; si < targetDD->subset_handler()->num_subsets(); ++si)
+	{
+		typename DoFDistribution::traits<Vertex>::const_iterator iter =
+			targetDD->template begin<Vertex>(si);
+		typename DoFDistribution::traits<Vertex>::const_iterator iterEnd =
+			targetDD->template end<Vertex>(si);
+		for (; iter != iterEnd; ++iter)
+		{
+			Vertex* vertex = *iter;
+			target->dof_indices(
+				vertex, targetFct[0], targetIndices, true, true);
+			if (targetIndices.empty()) continue;
+			UG_COND_THROW(targetIndices.size() != 1,
+				"Expected exactly one target P1 DoF per vector component.");
+			MathVector<dim> averagedVelocity;
+			VecSet(averagedVelocity, 0.0);
+			size_t contributingVolumes = 0;
+			CollectAssociated(adjacentVolumes, grid, vertex, true);
+			for (size_t iv = 0; iv < adjacentVolumes.size(); ++iv)
+			{
+				Volume* volume = adjacentVolumes[iv];
+				source->dof_indices(
+					volume, sourceFct, sourceIndices, true, true);
+				if (sourceIndices.empty()) continue;
+
+				size_t localCorner = volume->num_vertices();
+				for (size_t co = 0; co < volume->num_vertices(); ++co)
+					if (volume->vertex(co) == vertex) {
+						localCorner = co;
+						break;
+					}
+				UG_COND_THROW(localCorner == volume->num_vertices(),
+					"Associated volume does not contain the target vertex.");
+
+				std::vector<MathVector<dim> > cornerCoords;
+				CollectCornerCoordinates(
+					cornerCoords, *volume, *source->domain(), true);
+				MathVector<dim> globalIP[1] = {cornerCoords[localCorner]};
+				MathVector<dim> localIP[1];
+				localIP[0] = ReferenceElementProvider::get<dim>(
+					volume->reference_object_id()).corner(localCorner);
+				MathVector<dim> gradientValue[1];
+				gradient.template evaluate<dim>(
+					gradientValue, globalIP, 0.0,
+					sh.get_subset_index(volume), volume, &cornerCoords[0],
+					localIP, 1, NULL, NULL);
+				VecScaleAppend(
+					averagedVelocity, darcyFactor, gradientValue[0]);
+				++contributingVolumes;
+			}
+			UG_COND_THROW(contributingVolumes == 0,
+				"No source volume was found for a target membrane vertex.");
+			VecScale(
+				averagedVelocity, averagedVelocity,
+				1.0 / static_cast<number>(contributingVolumes));
+
+			for (size_t d = 0; d < 3; ++d)
+			{
+				target->dof_indices(
+					vertex, targetFct[d], targetIndices, true, true);
+				UG_COND_THROW(targetIndices.size() != 1,
+					"Expected exactly one target P1 DoF per vector component.");
+				DoFRef(*target, targetIndices[0]) = averagedVelocity[d];
+			}
+		}
+	}
+#ifdef UG_PARALLEL
+	target->set_storage_type(PST_CONSISTENT);
+#endif
+}
+
+template <int dim>
+struct RegisterP1DarcyVelocityProjection
+{
+	template <typename TDomain, typename TAlgebra>
+	static void apply(Registry&, const string&) {}
+};
+
+template <>
+struct RegisterP1DarcyVelocityProjection<3>
+{
+	template <typename TDomain, typename TAlgebra>
+	static void apply(Registry& reg, const string& grp)
+	{
+		reg.add_function("ProjectP1PressureGradientToDarcyVelocity",
+			&ProjectP1PressureGradientToDarcyVelocity<TDomain, TAlgebra>,
+			grp.c_str(), "",
+			"source#source pressure component#target#target x#target y#target z#Darcy factor",
+			"Average adjacent P1 pressure gradients at membrane vertices and store "
+			"the corresponding Darcy velocity without a coordinate search.");
+	}
+};
 
 /** 
  *  \defgroup plugin_neuro_collection Plugin neuro_collection
@@ -157,6 +281,9 @@ static void DomainAlgebra(Registry& reg, string grp)
 	string tag = GetDomainAlgebraTag<TDomain,TAlgebra>();
 
 	typedef GridFunction<TDomain, TAlgebra> TGridFunction;
+
+	RegisterP1DarcyVelocityProjection<TDomain::dim>::
+		template apply<TDomain, TAlgebra>(reg, grp);
 
 	// Exact scaled pressure-trace continuity without a multiplier unknown.
 	{
@@ -1067,6 +1194,10 @@ static void Common(Registry& reg, string grp)
 	{
 		reg.add_function("configure_adaptive_nephron_meshing", &neurites_from_swc::configure_adaptive_nephron_meshing, "",
 			"curvature-limited anisotropy # minimum bend anisotropy # bend chord-error/radius # graded Inter # near edge factor # near distance factor # far distance factor # far edge factor # prismatic Inter # curved prismatic Inter thickness", "");
+		reg.add_function("check_local_nephron_refinement", &neurites_from_swc::check_local_nephron_refinement, "",
+			"ugx file # refinements # mode (0 near nephron, 1 sphere, 2 global) # cx # cy # cz # radius # buffer layers", "");
+		reg.add_function("configure_nephron_inter_fade", &neurites_from_swc::configure_nephron_inter_fade, "",
+			"fade distance (mesh units, 0 disables)", "");
 		reg.add_function("configure_nephron_geometry_policy", &neurites_from_swc::configure_nephron_geometry_policy, "",
 			"coordinate relative tolerance # containment relative tolerance # parameter tolerance # merge/radius factor # terminal snap/radius factor # straightness/radius factor # angular-spacing tolerance factor # minimum Inter layers # maximum Inter layers # Inter layers per surface-edge length # radial growth exponent", "");
 		reg.add_function("import_neurites_from_swc", &neurites_from_swc::import_neurites_from_swc, "",

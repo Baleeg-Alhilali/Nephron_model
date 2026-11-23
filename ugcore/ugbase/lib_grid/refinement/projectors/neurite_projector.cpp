@@ -60,6 +60,7 @@ static number VecNorm(const vector3& a)
 
 
 NeuriteProjector::NeuriteProjector() // : m_quadOrder(80)
+: m_fadeStartRadial(-1.0), m_fadeEndRadial(-1.0)
 {
 	typedef Attachment<NeuriteProjector::SurfaceParams> NPSurfParam;
 	if (!GlobalAttachments::is_declared("npSurfParams"))
@@ -74,7 +75,8 @@ NeuriteProjector::NeuriteProjector() // : m_quadOrder(80)
 
 
 NeuriteProjector::NeuriteProjector(SPIGeometry3d geometry)
-: RefinementProjector(geometry) // ,m_quadOrder(80)
+: RefinementProjector(geometry), // ,m_quadOrder(80)
+  m_fadeStartRadial(-1.0), m_fadeEndRadial(-1.0)
 {
 	typedef Attachment<NeuriteProjector::SurfaceParams> NPSurfParam;
 	if (!GlobalAttachments::is_declared("npSurfParams"))
@@ -123,6 +125,15 @@ number NeuriteProjector::new_vertex(Vertex* vrt, Face* parent)
 number NeuriteProjector::new_vertex(Vertex* vrt, Volume* parent)
 {
 	return push_into_place(vrt, parent);
+}
+
+
+void NeuriteProjector::set_radial_fade(number startRadial, number endRadial)
+{
+	UG_COND_THROW(endRadial > startRadial && startRadial <= 0.0,
+		"NeuriteProjector::set_radial_fade: start radius must be positive.");
+	m_fadeStartRadial = startRadial;
+	m_fadeEndRadial = endRadial;
 }
 
 
@@ -1937,6 +1948,21 @@ number NeuriteProjector::push_into_place(Vertex* vrt, const IVertexGroup* parent
 	else
 	{
 		pos_on_surface_tip(pos, neurite, parent, this, rad);
+	}
+
+	// Optional smooth transition from the curved map to linear subdivision.
+	// Only refinement nodes (parent != NULL) are blended; their parameters
+	// are stored unblended so that finer levels see one consistent map.
+	if (parent && m_fadeEndRadial > m_fadeStartRadial
+	    && rad > m_fadeStartRadial)
+	{
+		vector3 linearPos;
+		average_pos_from_parent(linearPos, parent);
+		number x = (rad - m_fadeStartRadial)
+			/ (m_fadeEndRadial - m_fadeStartRadial);
+		x = std::min<number>(1.0, std::max<number>(0.0, x));
+		const number w = 1.0 - x * x * (3.0 - 2.0 * x);
+		VecScaleAdd(pos, 1.0 - w, linearPos, w, pos);
 	}
 
 	if (preserveTerminalPlane)

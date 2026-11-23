@@ -39,6 +39,7 @@
 #include "lib_grid/refinement/projectors/refinement_projector.h"
 
 #include <boost/serialization/split_member.hpp> // for separate load/save methods
+#include <boost/serialization/version.hpp>
 
 namespace ug {
 
@@ -70,6 +71,20 @@ class NeuriteProjector
 
 		/// spline direction at some grid object
 		void direction_at_grid_object(vector3& dirOut, GridObject* o) const;
+
+		/**
+		 * @brief Optional smooth fade from curved to linear refinement.
+		 *
+		 * A new edge/face/volume vertex whose averaged radial parameter r lies
+		 * in (start, end) is placed at  x_lin + w(r) (x_curved - x_lin)  with
+		 * x_lin the barycentre of the parent and w a C1 smoothstep that is 1 at
+		 * r <= start and 0 at r >= end.  Surface parameters are stored
+		 * unchanged, so every finer level uses the same map.  Disabled by
+		 * default (start >= end); serialized from class version 1 on.
+		 */
+		void set_radial_fade(number startRadial, number endRadial);
+		number radial_fade_start() const {return m_fadeStartRadial;}
+		number radial_fade_end() const {return m_fadeEndRadial;}
 
 
 	protected:
@@ -363,6 +378,9 @@ class NeuriteProjector
 		number push_into_place(Vertex* vrt, const IVertexGroup* parent);
 
 	private:
+		number m_fadeStartRadial;
+		number m_fadeEndRadial;
+
 		Attachment<SurfaceParams> m_aSurfParams;
 		Grid::VertexAttachmentAccessor<Attachment<SurfaceParams> > m_aaSurfParams;
 
@@ -416,6 +434,10 @@ class NeuriteProjector
 				for (size_t i = 0; i < sz; ++i) {
 					ar << m_vNeurites[i];
 				}
+
+				// version 1: radial curved-to-linear fade
+				ar << m_fadeStartRadial;
+				ar << m_fadeEndRadial;
 			}
 
 			// do not do anything otherwise
@@ -434,6 +456,18 @@ class NeuriteProjector
 			m_vNeurites.resize(sz);
 			for (size_t i = 0; i < sz; ++i) {
 				ar >> m_vNeurites[i];
+			}
+
+			// version 1: radial curved-to-linear fade (absent in older files)
+			if (version >= 1)
+			{
+				ar >> m_fadeStartRadial;
+				ar >> m_fadeEndRadial;
+			}
+			else
+			{
+				m_fadeStartRadial = -1.0;
+				m_fadeEndRadial = -1.0;
 			}
 
 			// reconstruct uninitialized pointers in branching points/ranges
@@ -465,6 +499,10 @@ class NeuriteProjector
 		}
 		BOOST_SERIALIZATION_SPLIT_MEMBER()
 };
+
+} // namespace ug
+BOOST_CLASS_VERSION(ug::NeuriteProjector, 1)
+namespace ug {
 
 // DO NOT CHANGE LINES BELOW! Needed for serialization! //
 std::ostream& operator<<(std::ostream& os, const NeuriteProjector::SurfaceParams& surfParams);
