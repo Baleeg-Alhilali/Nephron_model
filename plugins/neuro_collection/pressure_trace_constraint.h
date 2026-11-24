@@ -31,6 +31,9 @@ public:
 
     void set_pressure_scale(number scale);
     void capture_next_interface_defect();
+    /// Also write per-node interface rows (x y z subset stokes darcy) of the
+    /// next captured defect to "<prefix>_p<rank>.csv" (diagnostic only).
+    void set_interface_defect_dump(const char* prefix);
     std::vector<number> interface_defect_sums() const;
     virtual int type() const { return CT_CONSTRAINTS; }
 
@@ -76,7 +79,9 @@ public:
 private:
     void collect_pairs(
         ConstSmartPtr<DoFDistribution> dd,
-        std::vector<std::pair<size_t, size_t> >& pairs) const;
+        std::vector<std::pair<size_t, size_t> >& pairs,
+        std::vector<Vertex*>* vertices = NULL,
+        std::vector<int>* subsets = NULL) const;
     void constrain_matrix(matrix_type& mat,
                           ConstSmartPtr<DoFDistribution> dd) const;
     void reduce_vector(vector_type& vec,
@@ -91,6 +96,7 @@ private:
     number m_pressureScale;
     bool m_captureNextInterfaceDefect;
     std::vector<number> m_interfaceDefectSums;
+    std::string m_dumpPrefix;
 };
 
 } // namespace neuro_collection

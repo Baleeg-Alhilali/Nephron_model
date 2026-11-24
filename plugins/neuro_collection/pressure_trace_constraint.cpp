@@ -6,6 +6,8 @@
 #include "lib_grid/tools/subset_group.h"
 
 #include <algorithm>
+#include <fstream>
+#include <iomanip>
 #include <map>
 
 #ifdef UG_PARALLEL
@@ -45,6 +47,13 @@ capture_next_interface_defect()
 }
 
 template <typename TDomain, typename TAlgebra>
+void PressureTraceConstraint<TDomain, TAlgebra>::
+set_interface_defect_dump(const char* prefix)
+{
+    m_dumpPrefix = prefix ? prefix : "";
+}
+
+template <typename TDomain, typename TAlgebra>
 std::vector<number> PressureTraceConstraint<TDomain, TAlgebra>::
 interface_defect_sums() const
 {
@@ -54,7 +63,9 @@ interface_defect_sums() const
 template <typename TDomain, typename TAlgebra>
 void PressureTraceConstraint<TDomain, TAlgebra>::collect_pairs(
     ConstSmartPtr<DoFDistribution> dd,
-    std::vector<std::pair<size_t, size_t> >& pairs) const
+    std::vector<std::pair<size_t, size_t> >& pairs,
+    std::vector<Vertex*>* vertices,
+    std::vector<int>* subsetIndices) const
 {
     UG_COND_THROW(TAlgebra::blockSize != 1,
         "PressureTraceConstraint currently requires scalar algebra blocks.");
@@ -67,6 +78,8 @@ void PressureTraceConstraint<TDomain, TAlgebra>::collect_pairs(
         "PressureTraceConstraint requires at least one interface subset.");
 
     pairs.clear();
+    if (vertices) vertices->clear();
+    if (subsetIndices) subsetIndices->clear();
     std::vector<DoFIndex> indS;
     std::vector<DoFIndex> indD;
     typedef typename DoFDistribution::traits<Vertex>::const_iterator iterator;
@@ -82,6 +95,8 @@ void PressureTraceConstraint<TDomain, TAlgebra>::collect_pairs(
                 "PressureTraceConstraint expects one P1 DoF per pressure at "
                 "each interface vertex.");
             pairs.push_back(std::make_pair(indS[0][0], indD[0][0]));
+            if (vertices) vertices->push_back(*it);
+            if (subsetIndices) subsetIndices->push_back(subsets[si]);
         }
     }
 }
@@ -223,7 +238,34 @@ void PressureTraceConstraint<TDomain, TAlgebra>::adjust_defect(
 #endif
 
         std::vector<std::pair<size_t, size_t> > diagnosticPairs;
-        collect_pairs(dd, diagnosticPairs);
+        std::vector<Vertex*> diagnosticVertices;
+        std::vector<int> diagnosticSubsets;
+        collect_pairs(dd, diagnosticPairs, &diagnosticVertices,
+                      &diagnosticSubsets);
+        if (!m_dumpPrefix.empty() && this->approximation_space().valid())
+        {
+            int rank = 0;
+#ifdef UG_PARALLEL
+            rank = pcl::ProcRank();
+#endif
+            std::ostringstream fn;
+            fn << m_dumpPrefix << "_p" << rank << ".csv";
+            std::ofstream out(fn.str().c_str());
+            out << "x,y,z,subset,stokes,darcy\n" << std::setprecision(12);
+            typename TDomain::position_accessor_type aaPos =
+                this->approximation_space()->domain()->position_accessor();
+            const ISubsetHandler& ssh = *dd->subset_handler();
+            for (size_t p = 0; p < diagnosticPairs.size(); ++p)
+            {
+                const typename TDomain::position_type& x =
+                    aaPos[diagnosticVertices[p]];
+                out << x[0] << "," << (TDomain::dim > 1 ? x[1] : 0.0) << ","
+                    << (TDomain::dim > 2 ? x[2] : 0.0) << ","
+                    << ssh.get_subset_name(diagnosticSubsets[p]) << ","
+                    << BlockRef(uniqueDefect[diagnosticPairs[p].first], 0) << ","
+                    << BlockRef(uniqueDefect[diagnosticPairs[p].second], 0) << "\n";
+            }
+        }
         number localSums[2] = {0.0, 0.0};
         for (size_t p = 0; p < diagnosticPairs.size(); ++p)
         {

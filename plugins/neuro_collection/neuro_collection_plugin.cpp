@@ -300,6 +300,8 @@ static void DomainAlgebra(Registry& reg, string grp)
 				"Capture the next unreduced interface defect", "", "")
 			.add_method("interface_defect_sums", &T::interface_defect_sums,
 				"Stokes, Darcy, and combined interface defect sums", "", "")
+			.add_method("set_interface_defect_dump", &T::set_interface_defect_dump,
+				"", "file prefix", "Write per-node rows of the next captured defect")
 			.set_construct_as_smart_pointer(true);
 		reg.add_class_to_group(name, "PressureTraceConstraint", tag);
 	}

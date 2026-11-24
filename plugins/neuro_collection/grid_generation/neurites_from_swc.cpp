@@ -5057,7 +5057,10 @@ static void add_straight_prismatic_inter_to_version2_nephron
 	// Sweep one fixed-connectivity 2-D triangulation through every Basolateral
 	// axial station. Group the existing projector-backed ring vertices by their
 	// exact axial parameter, then sort by the transported projector angle.
-	std::map<float, std::set<Vertex*> > ringVertexSets;
+	// Several nephrons (multi-nephron import) share one Inter domain: their
+	// axial parameters all run over [0, 1], so stations are keyed by
+	// (nephron, axial) and every station-pair loop below stays within one tube.
+	std::map<std::pair<uint32_t, float>, std::set<Vertex*> > ringVertexSets;
 	std::vector<Face*> basolateralQuads;
 	for (FaceIterator fit = sh.begin<Face>(2); fit != sh.end<Face>(2); ++fit)
 	{
@@ -5067,7 +5070,8 @@ static void add_straight_prismatic_inter_to_version2_nephron
 		for (size_t i = 0; i < 4; ++i)
 		{
 			Vertex* vertex = face->vertex(i);
-			ringVertexSets[aaSurfParams[vertex].axial].insert(vertex);
+			const uint32_t nid = aaSurfParams[vertex].neuriteID & ((1u << 20) - 1);
+			ringVertexSets[std::make_pair(nid, aaSurfParams[vertex].axial)].insert(vertex);
 		}
 	}
 	UG_COND_THROW(ringVertexSets.size() < 2 || basolateralQuads.empty(),
@@ -5075,7 +5079,8 @@ static void add_straight_prismatic_inter_to_version2_nephron
 
 	std::vector<std::vector<Vertex*> > rings;
 	std::vector<float> ringAxial;
-	for (std::map<float,std::set<Vertex*> >::const_iterator it =
+	std::vector<uint32_t> ringTube;
+	for (std::map<std::pair<uint32_t, float>,std::set<Vertex*> >::const_iterator it =
 	     ringVertexSets.begin(); it != ringVertexSets.end(); ++it)
 	{
 		std::vector<Vertex*> ring(it->second.begin(), it->second.end());
@@ -5091,8 +5096,21 @@ static void add_straight_prismatic_inter_to_version2_nephron
 			return angleA < angleB;
 		});
 		rings.push_back(ring);
-		ringAxial.push_back(it->first);
+		ringAxial.push_back(it->first.second);
+		ringTube.push_back(it->first.first);
 	}
+	// First/last station of the tube that contains each station.
+	std::vector<size_t> tubeFirst(rings.size()), tubeLast(rings.size());
+	size_t tubeCount = 0;
+	for (size_t s = 0; s < rings.size(); ++s)
+	{
+		tubeFirst[s] = (s > 0 && ringTube[s] == ringTube[s-1]) ? tubeFirst[s-1] : s;
+		if (tubeFirst[s] == s) ++tubeCount;
+	}
+	for (size_t s = rings.size(); s-- > 0;)
+		tubeLast[s] = (s + 1 < rings.size() && ringTube[s] == ringTube[s+1])
+			? tubeLast[s+1] : s;
+	auto sameTube = [&] (size_t a, size_t b) {return ringTube[a] == ringTube[b];};
 	const size_t angularCount = rings[0].size();
 	UG_COND_THROW(angularCount < 4,
 	              "Prismatic Inter requires at least four angular vertices.");
@@ -5103,6 +5121,7 @@ static void add_straight_prismatic_inter_to_version2_nephron
 	// neighbors occur only once.
 	for (size_t s = 1; s < rings.size(); ++s)
 	{
+		if (!sameTube(s - 1, s)) continue; // first ring of the next tube
 		std::set<Vertex*> nextSet(rings[s].begin(), rings[s].end());
 		std::vector<Vertex*> orderedNext(angularCount, NULL);
 		std::set<Vertex*> usedNext;
@@ -5181,7 +5200,7 @@ static void add_straight_prismatic_inter_to_version2_nephron
 		              "axial station.");
 	}
 	UG_COND_THROW(basolateralQuads.size() !=
-	              (rings.size() - 1) * angularCount,
+	              (rings.size() - tubeCount) * angularCount,
 	              "Basolateral quadrilateral count does not match the swept rings.");
 
 	const number boxSpan = std::max(
@@ -5190,7 +5209,7 @@ static void add_straight_prismatic_inter_to_version2_nephron
 	const number straightTolerance = std::max(
 		scaled_length_tolerance(boxSpan, tubeRadiusScale),
 		tubeRadiusScale * g_nephronGeometryPolicy.straightnessRadiusFactor);
-	bool straightZ = true;
+	bool straightZ = tubeCount == 1;
 	for (size_t s = 1; s < ringCenters.size(); ++s)
 		straightZ = straightZ &&
 			std::fabs(ringCenters[s][0] - ringCenters[0][0]) <= straightTolerance &&
@@ -5249,11 +5268,14 @@ static void add_straight_prismatic_inter_to_version2_nephron
 		{
 			const number safePortalThickness = std::min(
 				curvedInterThickness, 0.5 * tubeRadiusScale);
-			const size_t rampIntervals = std::min<size_t>(
-				2, (rings.size() - 1) / 2);
+			size_t rampIntervals = 2;
+			for (size_t s = 0; s < rings.size(); ++s)
+				rampIntervals = std::min<size_t>(rampIntervals,
+					(tubeLast[s] - tubeFirst[s]) / 2);
 			for (size_t s = 0; s < rings.size(); ++s)
 			{
-				const size_t terminalDistance = std::min(s, rings.size() - 1 - s);
+				const size_t terminalDistance = std::min(s - tubeFirst[s],
+				                                         tubeLast[s] - s);
 				if (terminalDistance > rampIntervals) continue;
 				const number t = rampIntervals == 0 ? 1.0
 					: (number)terminalDistance / (number)rampIntervals;
@@ -5273,6 +5295,7 @@ static void add_straight_prismatic_inter_to_version2_nephron
 			number minimumAppliedThickness = curvedInterThickness;
 			for (size_t s = 1; s + 1 < rings.size(); ++s)
 			{
+				if (!sameTube(s - 1, s) || !sameTube(s, s + 1)) continue;
 				const number a = VecDistance(ringCenters[s-1], ringCenters[s]);
 				const number b = VecDistance(ringCenters[s], ringCenters[s+1]);
 				const number c = VecDistance(ringCenters[s-1], ringCenters[s+1]);
@@ -5297,10 +5320,12 @@ static void add_straight_prismatic_inter_to_version2_nephron
 			// Limit the radial expansion slope to 0.35 unit per axial unit so
 			// adjacent hex slabs cannot fold while recovering to full thickness.
 			for (size_t s = 1; s < rings.size(); ++s)
+				if (sameTube(s - 1, s))
 				stationInterThickness[s] = std::min(
 					stationInterThickness[s], stationInterThickness[s-1]
 					+ 0.35 * VecDistance(ringCenters[s-1], ringCenters[s]));
 			for (size_t s = rings.size() - 1; s > 0; --s)
+				if (sameTube(s - 1, s))
 				stationInterThickness[s-1] = std::min(
 					stationInterThickness[s-1], stationInterThickness[s]
 					+ 0.35 * VecDistance(ringCenters[s-1], ringCenters[s]));
@@ -5461,6 +5486,7 @@ static void add_straight_prismatic_inter_to_version2_nephron
 		for (size_t s = 0; s + 1 < stationNodes.size(); ++s)
 			for (size_t q = 0; q < crossSectionQuads.size(); ++q)
 			{
+				if (!sameTube(s, s + 1)) break;
 				const CurvedInterQuad& quad = crossSectionQuads[q];
 				Vertex* v[8] = {
 					stationNodes[s][quad[0]], stationNodes[s][quad[1]],
@@ -5622,7 +5648,7 @@ static void add_straight_prismatic_inter_to_version2_nephron
 		FixOrientation(g, interNearVolumes.begin(), interNearVolumes.end(), aaPos);
 
 		for (size_t s = 0; s + 1 < rings.size(); ++s)
-			for (size_t i = 0; i < angularCount; ++i)
+			for (size_t i = 0; i < angularCount && sameTube(s, s + 1); ++i)
 			{
 				const size_t j = (i + 1) % angularCount;
 				FaceDescriptor fd;
@@ -5867,6 +5893,56 @@ static void add_straight_prismatic_inter_to_version2_nephron
 					psh.assign_subset(volume->vertex(v), 0);
 			}
 
+			// Linear outward caps (2026-11-24).  A projected slanted cap edge
+			// (base corner -> apex) interpolates (axial, angle, radius) and is
+			// therefore a spiral that bulges ~4% of its length at r1 and ~2% at
+			// r2.  The adjacent TetGen tetrahedra are linear and some have small
+			// corner angles at cap vertices; their quality losses (fourth trace:
+			// 0.076 -> 0.027 -> 0.0013 for one tet) sum to more than the initial
+			// quality, i.e. inversion near r3.  The cap is only the interface to
+			// TetGen, so its volume, triangles and slanted edges are linear; the
+			// base quad (shared with the hex shell) and its edges stay on the map.
+			// The apex keeps its map position.  UG_NEPHRON_PROJECTED_CAPS=1
+			// restores the previous fully projected caps.
+			const char* projectedCapsEnv = std::getenv("UG_NEPHRON_PROJECTED_CAPS");
+			const bool linearCaps = !(projectedCapsEnv && std::atoi(projectedCapsEnv) != 0);
+			size_t linearCapCount = 0;
+			for (size_t i = 0; linearCaps && i < interNearVolumes.size(); ++i)
+			{
+				Volume* volume = interNearVolumes[i];
+				if (volume->reference_object_id() != ROID_PYRAMID) continue;
+				Face* base = g.get_face(volume, 0);
+				if (!base || base->num_vertices() != 4) continue;
+				Grid::traits<Volume>::secure_container baseVols;
+				g.associated_elements(baseVols, base);
+				bool onHex = false;
+				for (size_t k = 0; k < baseVols.size(); ++k)
+					if (baseVols[k]->reference_object_id() == ROID_HEXAHEDRON)
+						onHex = true;
+				if (!onHex) continue;
+				psh.assign_subset(volume, 1);
+				Grid::traits<Face>::secure_container cFaces;
+				g.associated_elements(cFaces, volume);
+				for (size_t f = 0; f < cFaces.size(); ++f)
+					if (cFaces[f] != base) psh.assign_subset(cFaces[f], 1);
+				Grid::traits<Edge>::secure_container cEdges;
+				g.associated_elements(cEdges, volume);
+				for (size_t e = 0; e < cEdges.size(); ++e)
+				{
+					bool in0 = false, in1 = false;
+					for (size_t q = 0; q < 4; ++q)
+					{
+						if (base->vertex(q) == cEdges[e]->vertex(0)) in0 = true;
+						if (base->vertex(q) == cEdges[e]->vertex(1)) in1 = true;
+					}
+					if (!(in0 && in1)) psh.assign_subset(cEdges[e], 1);
+				}
+				++linearCapCount;
+			}
+			if (linearCaps)
+				UG_LOGN("Hex Inter: " << linearCapCount << " outward caps refine linearly "
+				        << "(slanted edges and triangles off the tube map; base quads on it).");
+
 			// ---------------------------------------------------------------
 			// Gradual curved-to-linear fade into the tetrahedral Inter.
 			// Inter vertices within the fade band receive surface parameters of
@@ -5878,6 +5954,9 @@ static void add_straight_prismatic_inter_to_version2_nephron
 			g_fadeZoneVertices.clear();
 			g_adaptiveNephronMeshing.fadeStartRadial = -1.0;
 			g_adaptiveNephronMeshing.fadeEndRadial = -1.0;
+			UG_COND_THROW(g_adaptiveNephronMeshing.interFadeDistance > 0.0 && tubeCount > 1,
+			              "The Inter fade band supports a single nephron only; "
+			              "use -interFadeDistance 0 for multiple nephrons.");
 			if (g_adaptiveNephronMeshing.interFadeDistance > 0.0 && rings.size() >= 2)
 			{
 				const size_t nSt = rings.size();
@@ -9677,9 +9756,10 @@ void check_local_nephron_refinement
 	size_t bufferLayers
 )
 {
-	UG_COND_THROW(mode < 0 || mode > 3,
+	UG_COND_THROW(mode < 0 || mode > 4,
 	              "mode: 0 = near nephron, 1 = sphere window, 2 = global, "
-	              "3 = global without projector (linear diagnostic).");
+	              "3 = global without projector (linear diagnostic), "
+	              "4 = global with linear outward caps (diagnostic).");
 	Domain3d dom;
 	dom.create_additional_subset_handler("projSH");
 	try {LoadDomain(dom, fileName.c_str());}
@@ -9707,6 +9787,51 @@ void check_local_nephron_refinement
 				UG_LOGN("Projector subset " << i << ": NeuriteProjector, radial fade "
 				        << np->radial_fade_start() << " -> " << np->radial_fade_end());
 		}
+	}
+
+	if (mode == 4)
+	{
+		// Diagnostic: treat every outward cap pyramid (Inter pyramid whose
+		// base quad is shared with a hexahedron) as linear.  The pyramid, its
+		// triangles and its four slanted (base corner -> apex) edges move to
+		// projSH 1; the base quad and its edges stay on the tube map.
+		const int interSI = sh.get_subset_index("Inter");
+		size_t caps = 0, edges = 0, faces = 0;
+		for (VolumeIterator it = mg.begin<Pyramid>(); it != mg.end<Pyramid>(); ++it)
+		{
+			Volume* pyr = *it;
+			if (sh.get_subset_index(pyr) != interSI || psh->get_subset_index(pyr) != 0) continue;
+			Face* base = mg.get_face(pyr, 0);
+			if (!base || base->num_vertices() != 4) continue;
+			Grid::traits<Volume>::secure_container nbs;
+			mg.associated_elements(nbs, base);
+			bool onHex = false;
+			for (size_t k = 0; k < nbs.size(); ++k)
+				if (nbs[k]->reference_object_id() == ROID_HEXAHEDRON) onHex = true;
+			if (!onHex) continue;
+			psh->assign_subset(pyr, 1); ++caps;
+			Grid::traits<Face>::secure_container fcs;
+			mg.associated_elements(fcs, pyr);
+			for (size_t k = 0; k < fcs.size(); ++k)
+				if (fcs[k] != base && psh->get_subset_index(fcs[k]) != 1)
+				{psh->assign_subset(fcs[k], 1); ++faces;}
+			Grid::traits<Edge>::secure_container eds;
+			mg.associated_elements(eds, pyr);
+			for (size_t k = 0; k < eds.size(); ++k)
+			{
+				bool inBase0 = false, inBase1 = false;
+				for (size_t q = 0; q < 4; ++q)
+				{
+					if (base->vertex(q) == eds[k]->vertex(0)) inBase0 = true;
+					if (base->vertex(q) == eds[k]->vertex(1)) inBase1 = true;
+				}
+				if (inBase0 && inBase1) continue;
+				if (psh->get_subset_index(eds[k]) != 1)
+				{psh->assign_subset(eds[k], 1); ++edges;}
+			}
+		}
+		UG_LOGN("Mode 4: made " << caps << " cap pyramids, " << faces
+		        << " cap triangles and " << edges << " slanted cap edges linear.");
 	}
 
 	HangingNodeRefiner_MultiGrid ref(mg, mode == 3
@@ -9743,7 +9868,7 @@ void check_local_nephron_refinement
 		{
 			Volume* v = leaves[i];
 			bool take = false;
-			if (mode == 2 || mode == 3) take = true;
+			if (mode >= 2) take = true;
 			else if (mode == 0) take = psh->get_subset_index(v) == 0;
 			else
 			{
@@ -9864,6 +9989,66 @@ void check_local_nephron_refinement
 			        << " projSH=" << psh->get_subset_index(w) << " center=" << c
 			        << " radial=[" << rmin << "," << rmax << "] axial=[" << amin
 			        << "," << amax << "]");
+		}
+
+		// Tetrahedron diagnostics (2026-11-24): separate linear tetrahedra by
+		// whether any of their edges is projected (projSH 0), and trace the
+		// worst tetrahedron through its ancestors.
+		{
+			number minJProjEdge = std::numeric_limits<number>::max();
+			number minJLinear = std::numeric_limits<number>::max();
+			size_t nBadProjEdge = 0, nBadLinear = 0;
+			for (VolumeIterator it = mg.begin<Volume>(); it != mg.end<Volume>(); ++it)
+			{
+				if (mg.has_children(*it) ||
+				    (*it)->reference_object_id() != ROID_TETRAHEDRON) continue;
+				const number j = corner_scaled_jacobian(*it, aaPos);
+				Grid::traits<Edge>::secure_container eds;
+				mg.associated_elements(eds, *it);
+				bool projEdge = false;
+				for (size_t k = 0; k < eds.size(); ++k)
+					if (psh->get_subset_index(eds[k]) == 0) {projEdge = true; break;}
+				if (projEdge) {minJProjEdge = std::min(minJProjEdge, j); if (j < 0.005) ++nBadProjEdge;}
+				else {minJLinear = std::min(minJLinear, j); if (j < 0.005) ++nBadLinear;}
+			}
+			UG_LOGN("  tets with a projected edge: min J=" << minJProjEdge << " (" << nBadProjEdge
+			        << " below 0.005); tets with only linear edges: min J=" << minJLinear
+			        << " (" << nBadLinear << " below 0.005)");
+			if (worstByType.count(ROID_TETRAHEDRON))
+			{
+				GridObject* o = worstByType[ROID_TETRAHEDRON];
+				int gen = 0;
+				while (o)
+				{
+					Volume* v = dynamic_cast<Volume*>(o);
+					if (!v) {UG_LOGN("    ancestor is not a volume"); break;}
+					std::ostringstream os;
+					os << "    gen -" << gen << " roid " << v->reference_object_id()
+					   << " J=" << corner_scaled_jacobian(v, aaPos)
+					   << " projSH=" << psh->get_subset_index(v) << " vertices:";
+					for (size_t k = 0; k < v->num_vertices(); ++k)
+					{
+						const NPSP& sp = aaSP[v->vertex(k)];
+						os << " [" << aaPos[v->vertex(k)] << " r=" << sp.radial << " t="
+						   << sp.axial << " a=" << sp.angular << " lvl="
+						   << mg.get_level(v->vertex(k)) << "]";
+					}
+					Grid::traits<Edge>::secure_container eds;
+					mg.associated_elements(eds, v);
+					os << " edgeProjSH:";
+					for (size_t k = 0; k < eds.size(); ++k)
+						os << " " << psh->get_subset_index(eds[k]);
+					Grid::traits<Face>::secure_container fcs;
+					mg.associated_elements(fcs, v);
+					os << " faceProjSH/subset:";
+					for (size_t k = 0; k < fcs.size(); ++k)
+						os << " " << psh->get_subset_index(fcs[k]) << "/"
+						   << sh.get_subset_index(fcs[k]);
+					UG_LOGN(os.str());
+					o = mg.get_parent(v);
+					++gen;
+				}
+			}
 		}
 		UG_COND_THROW(inverted != 0, "Local refinement level " << lvl
 		              << " produced " << inverted << " inverted leaf volumes.");
@@ -9996,6 +10181,9 @@ void import_multiple_nephrons_with_membrane_and_inter_from_swc
 	 */
 	UG_COND_THROW(numNephrons < 2,
 	              "The multi-nephron importer requires at least two SWC trees.");
+	// Same as the single-nephron importer: micrometre features in millimetre
+	// coordinates need double-precision TetGen input (user value respected).
+	setenv("UG_TETGEN_DOUBLE_PRECISION", "1", 0);
 	UG_COND_THROW(lumenScaleFactor <= 0.0 || lumenScaleFactor >= 1.0,
 	              "Lumen scale factor must be strictly between 0 and 1.");
 	UG_COND_THROW(oGridVertices < 4,
