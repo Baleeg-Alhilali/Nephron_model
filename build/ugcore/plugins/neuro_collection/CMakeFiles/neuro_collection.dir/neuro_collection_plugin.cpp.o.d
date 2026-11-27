@@ -1881,15 +1881,12 @@ ugcore/plugins/neuro_collection/CMakeFiles/neuro_collection.dir/neuro_collection
   /Users/alhilaba/UG4_promesh_ogrid/ugcore/cmake/../../ugcore/ugbase/lib_disc/spatial_disc/ass_tuner.h \
   /Users/alhilaba/UG4_promesh_ogrid/ugcore/cmake/../../ugcore/ugbase/lib_disc/spatial_disc/local_to_global/local_to_global_mapper.h \
   /Users/alhilaba/UG4_promesh_ogrid/ugcore/cmake/../../ugcore/ugbase/lib_disc/spatial_disc/ass_tuner_impl.h \
-  /Users/alhilaba/UG4_promesh_ogrid/plugins/neuro_collection/membrane_transporters/hh.h \
-  /Users/alhilaba/UG4_promesh_ogrid/plugins/neuro_collection/membrane_transporters/hh_charges.h \
-  /Users/alhilaba/UG4_promesh_ogrid/plugins/neuro_collection/membrane_transporters/hh_species.h \
-  /Users/alhilaba/UG4_promesh_ogrid/plugins/neuro_collection/membrane_transporters/leakage_ohmic.h \
-  /Users/alhilaba/UG4_promesh_ogrid/plugins/neuro_collection/membrane_transporters/ip3r.h \
-  /Users/alhilaba/UG4_promesh_ogrid/plugins/neuro_collection/membrane_transporters/ryr.h \
-  /Users/alhilaba/UG4_promesh_ogrid/plugins/neuro_collection/membrane_transporters/ryr_discrete.h \
-  /Users/alhilaba/UG4_promesh_ogrid/plugins/neuro_collection/membrane_transporters/ryr_implicit.h \
-  /Users/alhilaba/UG4_promesh_ogrid/plugins/neuro_collection/membrane_transporters/ryr_implicit_impl.h \
+  /Users/alhilaba/UG4_promesh_ogrid/plugins/neuro_collection/vertex_grid_function_data.h \
+  /Users/alhilaba/UG4_promesh_ogrid/ugcore/cmake/../../ugcore/ugbase/lib_disc/function_spaces/grid_function.h \
+  /Users/alhilaba/UG4_promesh_ogrid/ugcore/cmake/../../ugcore/ugbase/lib_disc/function_spaces/grid_function_impl.h \
+  /Users/alhilaba/UG4_promesh_ogrid/ugcore/cmake/../../ugcore/ugbase/lib_disc/function_spaces/adaption_surface_grid_function.h \
+  /Users/alhilaba/UG4_promesh_ogrid/ugcore/cmake/../../ugcore/ugbase/lib_disc/function_spaces/local_transfer_interface.h \
+  /Users/alhilaba/UG4_promesh_ogrid/ugcore/cmake/../../ugcore/ugbase/lib_disc/function_spaces/adaption_surface_grid_function_impl.h \
   /Users/alhilaba/UG4_promesh_ogrid/ugcore/cmake/../../ugcore/ugbase/lib_grid/algorithms/debug_util.h \
   /Users/alhilaba/UG4_promesh_ogrid/ugcore/cmake/../../ugcore/ugbase/lib_grid/algorithms/debug_util_impl.hpp \
   /Users/alhilaba/UG4_promesh_ogrid/ugcore/cmake/../../ugcore/ugbase/common/util/table.h \
@@ -1945,6 +1942,16 @@ ugcore/plugins/neuro_collection/CMakeFiles/neuro_collection.dir/neuro_collection
   /Users/alhilaba/UG4_promesh_ogrid/ugcore/cmake/../../externals/BoostForUG4/boost/mpl/aux_/preprocessed/gcc/advance_forward.hpp \
   /Users/alhilaba/UG4_promesh_ogrid/ugcore/cmake/../../externals/BoostForUG4/boost/mpl/aux_/advance_backward.hpp \
   /Users/alhilaba/UG4_promesh_ogrid/ugcore/cmake/../../externals/BoostForUG4/boost/mpl/aux_/preprocessed/gcc/advance_backward.hpp \
+  /Users/alhilaba/UG4_promesh_ogrid/ugcore/cmake/../../ugcore/ugbase/lib_algebra/parallelization/parallelization.h \
+  /Users/alhilaba/UG4_promesh_ogrid/plugins/neuro_collection/membrane_transporters/hh.h \
+  /Users/alhilaba/UG4_promesh_ogrid/plugins/neuro_collection/membrane_transporters/hh_charges.h \
+  /Users/alhilaba/UG4_promesh_ogrid/plugins/neuro_collection/membrane_transporters/hh_species.h \
+  /Users/alhilaba/UG4_promesh_ogrid/plugins/neuro_collection/membrane_transporters/leakage_ohmic.h \
+  /Users/alhilaba/UG4_promesh_ogrid/plugins/neuro_collection/membrane_transporters/ip3r.h \
+  /Users/alhilaba/UG4_promesh_ogrid/plugins/neuro_collection/membrane_transporters/ryr.h \
+  /Users/alhilaba/UG4_promesh_ogrid/plugins/neuro_collection/membrane_transporters/ryr_discrete.h \
+  /Users/alhilaba/UG4_promesh_ogrid/plugins/neuro_collection/membrane_transporters/ryr_implicit.h \
+  /Users/alhilaba/UG4_promesh_ogrid/plugins/neuro_collection/membrane_transporters/ryr_implicit_impl.h \
   /Users/alhilaba/UG4_promesh_ogrid/plugins/neuro_collection/membrane_transporters/ryr_linearized.h \
   /Users/alhilaba/UG4_promesh_ogrid/plugins/neuro_collection/membrane_transporters/ryr_linearized_impl.h \
   /Users/alhilaba/UG4_promesh_ogrid/plugins/neuro_collection/membrane_transporters/serca.h \
@@ -2020,12 +2027,6 @@ ugcore/plugins/neuro_collection/CMakeFiles/neuro_collection.dir/neuro_collection
   /Users/alhilaba/UG4_promesh_ogrid/plugins/neuro_collection/util/measurement.h \
   /Users/alhilaba/UG4_promesh_ogrid/plugins/neuro_collection/util/measurement_impl.h \
   /Users/alhilaba/UG4_promesh_ogrid/plugins/neuro_collection/util/ca_wave_util.h \
-  /Users/alhilaba/UG4_promesh_ogrid/ugcore/cmake/../../ugcore/ugbase/lib_disc/function_spaces/grid_function.h \
-  /Users/alhilaba/UG4_promesh_ogrid/ugcore/cmake/../../ugcore/ugbase/lib_disc/function_spaces/grid_function_impl.h \
-  /Users/alhilaba/UG4_promesh_ogrid/ugcore/cmake/../../ugcore/ugbase/lib_disc/function_spaces/adaption_surface_grid_function.h \
-  /Users/alhilaba/UG4_promesh_ogrid/ugcore/cmake/../../ugcore/ugbase/lib_disc/function_spaces/local_transfer_interface.h \
-  /Users/alhilaba/UG4_promesh_ogrid/ugcore/cmake/../../ugcore/ugbase/lib_disc/function_spaces/adaption_surface_grid_function_impl.h \
-  /Users/alhilaba/UG4_promesh_ogrid/ugcore/cmake/../../ugcore/ugbase/lib_algebra/parallelization/parallelization.h \
   /Users/alhilaba/UG4_promesh_ogrid/plugins/neuro_collection/util/../membrane_transporters/ryr_implicit.h \
   /Users/alhilaba/UG4_promesh_ogrid/plugins/neuro_collection/util/ca_wave_util_impl.h \
   /Users/alhilaba/UG4_promesh_ogrid/ugcore/cmake/../../ugcore/ugbase/lib_grid/algorithms/element_side_util.h \
