@@ -413,7 +413,7 @@ class LineGaussSeidel : public IPreconditioner<TAlgebra>
 	//	Constructor
 		LineGaussSeidel(SmartPtr<ApproximationSpace<TDomain> > approxSpace){
 			m_spApproxSpace = approxSpace;
-			m_init = false;
+			m_init = false; m_ind_end = 0;
 			m_nr_forwardx=1;
 			m_nr_backwardx=1;
 			m_nr_forwardy=1;
@@ -763,7 +763,7 @@ class LineVanka : public IPreconditioner<TAlgebra>
 	//	Constructor
 		LineVanka(SmartPtr<ApproximationSpace<TDomain> > approxSpace){
 			m_spApproxSpace = approxSpace;
-			m_init = false;
+			m_init = false; m_ind_end = 0;
 			m_nr_forwardx=1;
 			m_nr_backwardx=1;
 			m_nr_forwardy=1;

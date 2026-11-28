@@ -52474,6 +52474,7 @@ ugcore/plugins/neuro_collection/CMakeFiles/neuro_collection.dir/neuro_collection
   /Users/alhilaba/UG4_promesh_ogrid/plugins/neuro_collection/util/neurite_axial_refinement_marker.h \
   /Users/alhilaba/UG4_promesh_ogrid/plugins/neuro_collection/util/solution_impexp_util.h \
   /Users/alhilaba/UG4_promesh_ogrid/plugins/neuro_collection/util/solution_impexp_util_impl.h \
+  /Users/alhilaba/UG4_promesh_ogrid/plugins/neuro_collection/vertex_grid_function_data.h \
   /Users/alhilaba/UG4_promesh_ogrid/externals/BoostForUG4/boost/aligned_storage.hpp \
   /Users/alhilaba/UG4_promesh_ogrid/externals/BoostForUG4/boost/archive/archive_exception.hpp \
   /Users/alhilaba/UG4_promesh_ogrid/externals/BoostForUG4/boost/archive/basic_archive.hpp \
@@ -79867,6 +79868,12 @@ ugcore/plugins/neuro_collection/CMakeFiles/neuro_collection.dir/util/neurite_axi
 
 /Users/alhilaba/UG4_promesh_ogrid/ugcore/ugbase/bridge/util_domain_dependent.h:
 
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/c++/v1/__exception/operations.h:
+
+/Users/alhilaba/UG4_promesh_ogrid/externals/BoostForUG4/boost/mpl/list/aux_/front.hpp:
+
+/Users/alhilaba/UG4_promesh_ogrid/plugins/neuro_collection/vertex_grid_function_data.h:
+
 /Users/alhilaba/UG4_promesh_ogrid/plugins/neuro_collection/util/solution_impexp_util_impl.h:
 
 /Users/alhilaba/UG4_promesh_ogrid/plugins/neuro_collection/util/solution_impexp_util.h:
@@ -81982,10 +81989,6 @@ nc_config.h:
 /Users/alhilaba/UG4_promesh_ogrid/externals/BoostForUG4/boost/mpl/aux_/na_fwd.hpp:
 
 /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/c++/v1/__compare/common_comparison_category.h:
-
-/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/c++/v1/__exception/operations.h:
-
-/Users/alhilaba/UG4_promesh_ogrid/externals/BoostForUG4/boost/mpl/list/aux_/front.hpp:
 
 /Users/alhilaba/UG4_promesh_ogrid/externals/BoostForUG4/boost/smart_ptr/detail/sp_counted_base.hpp:
 

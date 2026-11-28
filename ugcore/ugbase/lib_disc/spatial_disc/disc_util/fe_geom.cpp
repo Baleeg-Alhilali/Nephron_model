@@ -46,21 +46,21 @@ DimFEGeometry<TWorldDim,TRefDim>::
 DimFEGeometry() :
 	m_roid(ROID_UNKNOWN), m_quadOrder(0),
 	m_lfeID(),
-	m_vIPLocal(NULL), m_vQuadWeight(NULL)
+	m_nip(0), m_vIPLocal(NULL), m_vQuadWeight(NULL), m_nsh(0)
 {}
 
 template <int TWorldDim, int TRefDim>
 DimFEGeometry<TWorldDim,TRefDim>::
 DimFEGeometry(size_t order, LFEID lfeid) :
 	m_roid(ROID_UNKNOWN), m_quadOrder(order), m_lfeID(lfeid),
-	m_vIPLocal(NULL), m_vQuadWeight(NULL)
+	m_nip(0), m_vIPLocal(NULL), m_vQuadWeight(NULL), m_nsh(0)
 {}
 
 template <int TWorldDim, int TRefDim>
 DimFEGeometry<TWorldDim,TRefDim>::
 DimFEGeometry(ReferenceObjectID roid, size_t order, LFEID lfeid) :
 	m_roid(roid), m_quadOrder(order), m_lfeID(lfeid),
-	m_vIPLocal(NULL), m_vQuadWeight(NULL)
+	m_nip(0), m_vIPLocal(NULL), m_vQuadWeight(NULL), m_nsh(0)
 {}
 
 template <int TWorldDim, int TRefDim>
